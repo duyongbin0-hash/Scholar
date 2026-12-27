@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scholar</title>
+  <link rel="icon" type="image/x-icon" href="/static/scholar_dual.ico" />
+
+  <!-- Local vendored KaTeX, Marked, Highlight.js (zero CDN latency / works offline) -->
+  <link rel="stylesheet" href="/static/vendor/katex/katex.min.css" />
+  <script defer src="/static/vendor/katex/katex.min.js"></script>
+  <script defer src="/static/vendor/katex/auto-render.min.js"></script>
+
+  <script src="/static/vendor/marked.min.js"></script>
+
+  <link rel="stylesheet" href="/static/vendor/hljs-dark.min.css" id="hljs-theme" />
+  <script src="/static/vendor/highlight.min.js"></script>
+
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar: Academic Knowledge Base & Conversations -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo">Σ</div>
+        <div>
+          <div class="brand-title">Scholar</div>
+          <div class="brand-sub">Claude × Codex</div>
+        </div>
+      </div>
+
+      <button class="btn-primary full-width" id="btn-new-chat">+ 新建研究对话</button>
+      <button class="btn-ghost full-width" id="btn-open-import">📥 导入 ChatGPT / Claude 历史</button>
+
+      <div class="sidebar-filters">
+        <input type="text" id="search-input" placeholder="🔍 全文检索对话、公式、标签..." />
+        <select id="folder-filter" title="按研究分组筛选">
+          <option value="ALL">全部研究分组</option>
+        </select>
+      </div>
+
+      <div class="conv-list" id="conv-list"></div>
+
+      <!-- Live Claude & Codex Subscription Quota Widget -->
+      <div class="quota-box" id="quota-box">
+        <div class="quota-header">
+          <span>📊 会员剩余额度</span>
+          <button class="btn-small" id="btn-refresh-quota" title="立即刷新实时额度">↻</button>
+        </div>
+        <div class="quota-rows" id="quota-rows">
+          <div class="muted">正在查询额度...</div>
+        </div>
+      </div>
+
+      <div class="cli-status-box" id="cli-status-box">
+        <div class="cli-status-row" id="vpn-status-row" style="cursor:pointer;" title="点击刷新 VPN 安全锁状态">
+          <span class="dot" id="dot-vpn"></span>
+          <span class="cli-name">VPN 锁</span>
+          <span class="cli-ver" id="ver-vpn">检测中...</span>
+        </div>
+        <div class="cli-status-row">
+          <span class="dot" id="dot-claude"></span>
+          <span class="cli-name">Claude</span>
+          <span class="cli-ver" id="ver-claude">检测中...</span>
+          <button class="btn-small btn-login-highlight hidden" id="btn-login-claude" title="点击登录你的 Claude 会员">登录</button>
+        </div>
+        <div class="cli-status-row">
+          <span class="dot" id="dot-codex"></span>
+          <span class="cli-name">Codex</span>
+          <span class="cli-ver" id="ver-codex">检测中...</span>
+          <button class="btn-small btn-login-highlight hidden" id="btn-login-codex" title="点击登录你的 ChatGPT 会员">登录</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Center Workspace -->
+    <main class="workspace">
+      <!-- Top Bar with Title, Context Limit Progress Bar, Actions -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn" id="btn-toggle-sidebar" title="折叠/展开左侧边栏">☰</button>
+          <div class="conv-meta-box">
+            <input type="text" id="conv-title-input" class="conv-title-input" value="新学术研究对话" />
+            <div class="conv-sub-meta hidden">
+              <input type="text" id="conv-folder-input" class="meta-chip-input" placeholder="分组" />
+              <input type="text" id="conv-tags-input" class="meta-chip-input wide" placeholder="标签" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Context Limit Progress Bar -->
+        <div class="context-meter" id="context-meter" title="点击查看上下文占用明细">
+          <div class="context-meter-header">
+            <span class="context-label" id="ctx-label">上下文占用</span>
+            <span class="context-nums" id="ctx-nums">0 / 200K (0%)</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill healthy" id="ctx-bar" style="width: 0%"></div>
+          </div>
+          <div class="context-advice" id="ctx-advice">上下文充裕</div>
+        </div>
+
+        <div class="topbar-actions">
+          <button class="btn-ghost" id="btn-handoff" title="上下文快满时，一键提炼研究交接摘要并开启新对话">✨ 提炼续写</button>
+          <div class="dropdown">
+            <button class="btn-ghost" id="btn-export-menu" title="导出学术笔记">⬇ 导出</button>
+            <div class="dropdown-menu hidden" id="export-menu">
+              <button data-fmt="md">导出 Markdown (.md)</button>
+              <button data-fmt="tex">导出 LaTeX (.tex)</button>
+            </div>
+          </div>
+          <button class="icon-btn" id="btn-theme" title="切换深色/浅色主题">🌓</button>
+          <button class="icon-btn" id="btn-settings" title="工作站设置">⚙</button>
+          <button class="icon-btn" id="btn-toggle-right" title="折叠/展开 Skills 与附件面板">🧩</button>
+        </div>
+      </header>
+
+      <!-- Context Breakdown Popover -->
+      <div class="context-popover hidden" id="context-popover">
+        <div class="popover-title">📊 上下文窗口消耗明细</div>
+        <div class="breakdown-row"><span>系统提示词</span><span id="bd-system">0</span></div>
+        <div class="breakdown-row"><span>长期学术记忆</span><span id="bd-memories">0</span></div>
+        <div class="breakdown-row"><span>已激活 Skills</span><span id="bd-skills">0</span></div>
+        <div class="breakdown-row"><span>已上传附件</span><span id="bd-attachments">0</span></div>
+        <div class="breakdown-row"><span>主线对话历史</span><span id="bd-history">0</span></div>
+        <div class="breakdown-divider"></div>
+        <div class="breakdown-row strong"><span>预计总消耗</span><span id="bd-total">0</span></div>
+        <div class="popover-hint" id="bd-advice"></div>
+      </div>
+
+      <!-- Messages Viewport -->
+      <section class="messages-viewport" id="messages-viewport">
+        <div class="empty-state" id="empty-state">
+          <div class="empty-icon">Σ</div>
+          <h2>欢迎使用 Scholar</h2>
+          <p>本机 Claude Code 与 OpenAI Codex 共享同一学术上下文，随时切换或同题并排对比。</p>
+          <div class="quick-tips">
+            <div class="tip-card">
+              <strong>📄 全格式学术文件</strong>
+              <span>支持拖拽上传 PDF 论文、Word、LaTeX、代码、CSV/Excel、Notebook，或直接 <code>Ctrl+V</code> 粘贴公式截图</span>
+            </div>
+            <div class="tip-card">
+              <strong>⚖️ 双核交叉验证</strong>
+              <span>在下方自由切换 Claude / Codex，或开启「双模型并排对比」，同时审视两个模型的推导与批判</span>
+            </div>
+            <div class="tip-card">
+              <strong>🧩 学术 Skill 插件</strong>
+              <span>右侧面板一键挂载「数理推导审查」「论文精读」「LaTeX 润色」等技能，实时计入顶部上下文进度条</span>
+            </div>
+          </div>
+        </div>
+        <div class="messages-container" id="messages-container"></div>
+      </section>
+
+      <!-- Drag & Drop Overlay -->
+      <div class="drop-overlay hidden" id="drop-overlay">
+        <div class="drop-box">松开鼠标上传学术文件或图片（支持 PDF / Word / LaTeX / 代码 / Excel / 截图）</div>
+      </div>
+
+      <!-- Composer -->
+      <footer class="composer-wrap">
+        <div class="composer-toolbar">
+          <div class="mode-switcher" id="mode-switcher">
+            <button class="mode-btn active" data-mode="claude">
+              <span class="badge-dot claude"></span> Claude
+            </button>
+            <button class="mode-btn" data-mode="codex">
+              <span class="badge-dot codex"></span> Codex
+            </button>
+            <button class="mode-btn" data-mode="both">
+              <span class="badge-dot claude"></span><span class="badge-dot codex"></span> 双模型并排对比
+            </button>
+          </div>
+
+          <div class="model-selectors">
+            <label class="model-select-label" style="cursor:pointer;" title="开启后允许 Claude（WebSearch/WebFetch/学术MCP）与 Codex 实时联网检索文献">
+              <input type="checkbox" id="web-search-toggle" checked style="margin:0;cursor:pointer;" />
+              <span>🌐 联网</span>
+            </label>
+            <label class="model-select-label" id="claude-model-wrap">
+              <span>Claude:</span>
+              <select id="claude-model-select" title="选择 Claude 模型">
+                <option value="default">会员默认</option>
+              </select>
+              <select id="claude-effort-select" title="选择 Claude 推理强度 (Effort)">
+                <option value="default">强度: 默认</option>
+              </select>
+            </label>
+            <label class="model-select-label" id="codex-model-wrap">
+              <span>Codex:</span>
+              <select id="codex-model-select" title="选择 Codex 模型">
+                <option value="default">会员默认</option>
+              </select>
+              <select id="codex-effort-select" title="选择 Codex 推理强度 (Effort)">
+                <option value="default">强度: 默认</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <!-- Pending Attachments Chips -->
+        <div class="pending-attachments hidden" id="pending-attachments"></div>
+
+        <div class="composer-box">
+          <input type="file" id="file-input" multiple class="hidden" />
+          <button class="icon-btn upload-btn" id="btn-upload" title="上传论文、代码、表格或图片（也可直接拖拽或 Ctrl+V 粘贴截图）">📎</button>
+          <textarea
+            id="chat-input"
+            rows="2"
+            placeholder="输入学术问题、数学推导或粘贴论文截图 (Ctrl+V)... Enter 发送，Shift+Enter 换行"
+          ></textarea>
+          <button class="btn-primary send-btn" id="btn-send">发送</button>
+          <button class="btn-danger stop-btn hidden" id="btn-stop">⏹ 停止</button>
+        </div>
+      </footer>
+    </main>
+
+    <!-- Right Panel: Skills, Memories & Conversation Attachments (collapsed by default for clean focus) -->
+    <aside class="right-panel collapsed" id="right-panel">
+      <div class="panel-tabs">
+        <button class="panel-tab active" data-tab="skills">🧩 Skills</button>
+        <button class="panel-tab" data-tab="memories">🧠 记忆 (<span id="mem-count">0</span>)</button>
+        <button class="panel-tab" data-tab="attachments">📎 文件 (<span id="att-count">0</span>)</button>
+      </div>
+
+      <div class="panel-body" id="tab-skills">
+        <div class="panel-header-row">
+          <span class="muted">勾选即可在本次对话生效（双模型共享）</span>
+          <button class="btn-small" id="btn-new-skill">+ 新建</button>
+        </div>
+        <div class="skill-list" id="skill-list"></div>
+      </div>
+
+      <div class="panel-body hidden" id="tab-memories">
+        <div class="panel-header-row">
+          <span class="muted">跨会话持久记忆（自动共享给 Claude 与 Codex）</span>
+        </div>
+        <div class="panel-header-row">
+          <button class="btn-small" id="btn-new-memory">+ 粘贴/新建记忆</button>
+          <button class="btn-small" id="btn-extract-memory" title="从当前对话自动提炼一条长期学术记忆">✨ 从本对话提炼</button>
+        </div>
+        <div class="skill-list" id="memory-list"></div>
+      </div>
+
+      <div class="panel-body hidden" id="tab-attachments">
+        <div class="panel-header-row">
+          <span class="muted">本对话已解析的文献与图片（自动共享给双模型）</span>
+        </div>
+        <div class="attachment-list" id="attachment-list"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Skill Editor Modal -->
+  <div class="modal-backdrop hidden" id="skill-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="skill-modal-title">新建学术 Skill</h3>
+        <button class="icon-btn" id="btn-close-skill-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="skill-edit-id" />
+        <label>Skill 名称</label>
+        <input type="text" id="skill-edit-name" placeholder="例如：计量经济学因果推断审查" />
+        <label>简短描述</label>
+        <input type="text" id="skill-edit-desc" placeholder="一句话说明该 Skill 的用途" />
+        <label>Skill 指令正文（支持 Markdown）</label>
+        <textarea id="skill-edit-content" rows="10" placeholder="写明模型需要遵循的学术分析框架、输出结构或校验步骤..."></textarea>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-danger hidden" id="btn-delete-skill">删除 Skill</button>
+        <div class="spacer"></div>
+        <button class="btn-ghost" id="btn-cancel-skill">取消</button>
+        <button class="btn-primary" id="btn-save-skill">保存 Skill</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>⚙ 工作站设置</h3>
+        <button class="icon-btn" id="btn-close-settings">✕</button>
+      </div>
+      <div class="modal-body">
+        <label>默认学术系统提示词（System Prompt）</label>
+        <textarea id="set-system-prompt" rows="4"></textarea>
+
+        <div class="form-grid-2">
+          <div>
+            <label>Claude 上下文窗口上限 (tokens)</label>
+            <input type="number" id="set-claude-limit" value="200000" step="10000" />
+          </div>
+          <div>
+            <label>Codex 上下文窗口上限 (tokens)</label>
+            <input type="number" id="set-codex-limit" value="272000" step="10000" />
+          </div>
+        </div>
+
+        <label>Claude CLI 自定义路径（留空则自动探测）</label>
+        <input type="text" id="set-claude-path" placeholder="自动探测本机 claude.exe" />
+
+        <label>Codex CLI 自定义路径（留空则自动探测）</label>
+        <input type="text" id="set-codex-path" placeholder="自动探测本机 codex.exe" />
+
+        <div class="breakdown-divider" style="margin:8px 0;"></div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--text);">
+          <input type="checkbox" id="set-vpn-lock" style="width:auto;" checked />
+          <span>🛡️ 开启 VPN 防直连安全锁（检测到未走 VPN 隧道时强制禁止发包）</span>
+        </label>
+        <label>指定允许的 VPN 网卡名（留空自动识别 tun0/sing-tun 等虚拟隧道）</label>
+        <input type="text" id="set-vpn-ifaces" placeholder="例如：tun0（留空则自动识别所有 VPN 隧道）" />
+        <label>强制代理地址（可选；使用 TUN 全局 VPN 时留空即可）</label>
+        <input type="text" id="set-proxy-url" placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:10808" />
+      </div>
+      <div class="modal-footer">
+        <div class="spacer"></div>
+        <button class="btn-ghost" id="btn-cancel-settings">取消</button>
+        <button class="btn-primary" id="btn-save-settings">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import History Modal -->
+  <div class="modal-backdrop hidden" id="import-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>📥 导入 ChatGPT / Claude 历史对话</h3>
+        <button class="icon-btn" id="btn-close-import">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="tip-card" style="padding:10px 12px;">
+          <strong>如何获取官方导出包？</strong>
+          <span>
+            • <b>ChatGPT</b>：网页端「设置 → 数据控制 → 导出数据」，下载邮件中的 <code>.zip</code>（或解压出的 <code>conversations.json</code>）<br/>
+            • <b>Claude</b>：网页端「设置 → 隐私 → 导出数据」，下载 <code>.zip</code> 或 <code>conversations.json</code><br/>
+            • 也支持直接导入单篇 <code>.md</code> / <code>.txt</code> 学术笔记
+          </span>
+        </div>
+        <label>选择导出文件（.zip / .json / .md / .txt）</label>
+        <input type="file" id="import-file-input" accept=".zip,.json,.md,.markdown,.txt" />
+        <label>导入到指定研究分组（留空自动命名为「导入-ChatGPT」或「导入-Claude」）</label>
+        <input type="text" id="import-folder-input" placeholder="例如：数理逻辑历史资料" />
+        <label>学术关键词过滤（可选，逗号分隔；留空则全部导入，填写后仅导入命中关键词的学术对话）</label>
+        <input type="text" id="import-keywords-input" placeholder="例如：定理, 证明, 论文, LaTeX, 算法, 实验" />
+      </div>
+      <div class="modal-footer">
+        <div class="spacer"></div>
+        <button class="btn-ghost" id="btn-cancel-import">取消</button>
+        <button class="btn-primary" id="btn-run-import">开始导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Memory Editor Modal -->
+  <div class="modal-backdrop hidden" id="memory-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="memory-modal-title">新增长期学术记忆</h3>
+        <button class="icon-btn" id="btn-close-memory">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="memory-edit-id" />
+        <label>记忆标题</label>
+        <input type="text" id="memory-edit-title" placeholder="例如：ChatGPT 迁移记忆 - 我的研究方向与符号习惯" />
+        <label>分类</label>
+        <input type="text" id="memory-edit-category" placeholder="研究背景 / ChatGPT迁移 / Claude迁移 / 符号偏好" value="研究背景" />
+        <label>记忆内容（可直接从 ChatGPT「设置 → 个性化 → 记忆」或 Claude 个人偏好复制粘贴）</label>
+        <textarea id="memory-edit-content" rows="9" placeholder="粘贴你的研究领域、正在推进的课题、常用数学记号偏好、过往重要结论等..."></textarea>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-danger hidden" id="btn-delete-memory">删除记忆</button>
+        <div class="spacer"></div>
+        <button class="btn-ghost" id="btn-cancel-memory">取消</button>
+        <button class="btn-primary" id="btn-save-memory">保存记忆</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox -->
+  <div class="modal-backdrop hidden" id="lightbox-modal">
+    <div class="lightbox-wrap">
+      <img id="lightbox-img" src="" alt="预览图片" />
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
