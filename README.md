@@ -1,32 +1,48 @@
-# ScholarDual · 学术双核研究工作站 (Claude × Codex)
+# Scholar · AI 学术研究工作台 (Claude × Codex)
 
-专为本机学术研究打造的独立桌面软件，将本机的 **Claude Code CLI** 与 **OpenAI Codex CLI** 合二为一，共享同一学术上下文与附件库。
+**Scholar** 是一款面向科研人员的 Windows 桌面研究工作台，尤其适合理论物理、数学、量子信息及相关学科研究。它将本机安装的 **Claude Code CLI** 和 **OpenAI Codex CLI** 整合到同一个学术交互环境中，让研究者能够集中管理研究上下文、调用不同模型进行推导与计算，并比较其结果。
 
-## 核心特性
+> Scholar is an academic research workspace that brings your own local Claude Code and OpenAI Codex installations together, with a focus on physics and mathematics research.
 
-1. **双核无缝切换 & 同题并排对比**
-   - 同一对话内随时切换 Claude / Codex，完整继承此前双方的历史推导。
-   - 支持「双模型并排对比」模式，一键让 Claude 与 Codex 同时回答同一问题。
-   - 任意单模型回答右上角均可点击「⚡ 让另一个模型也答此题」，并可控制每条回答是否纳入后续主线上下文。
-2. **上下文极限进度条 + 一键提炼续写**
-   - 顶部实时估算并可视化当前会话的 Token 消耗（细分：系统提示词 / Skills / 附件 / 对话历史），三色预警（绿/黄/红）。
-   - 接近上下文极限时，可点击「✨ 提炼续写」，自动生成《研究交接摘要》并无损开启新对话。
-3. **全格式学术文件与图片解析**
-   - 支持拖拽上传、按钮上传、以及在输入框直接 `Ctrl+V` 粘贴论文/公式截图。
-   - 自动解析：PDF 论文、Word (`.docx`)、Excel/CSV (`.xlsx`/`.csv`)、Jupyter Notebook (`.ipynb`)、LaTeX (`.tex`/`.bib`)、Markdown、各类科研代码与图片。
-4. **学术 Skill 插槽**
-   - 内置 5 套学术研究 Skill（数理推导审查、论文深度精读、学术写作与 LaTeX 润色、实验设计与统计检验、文献综述提炼），支持自定义增删改，并自动发现 `~/.claude/skills` 与 `~/.codex/skills`。
-5. **本地学术知识库与导出**
-   - SQLite 本地持久化、按研究分组筛选、标签管理、全文检索、一键导出 Markdown (`.md`) 或 LaTeX (`.tex`)。
+## 核心功能
 
-## 启动方式
+- **双模型工作台**：在同一研究会话中切换 Claude 和 Codex，或并排请求两个模型独立回答同一问题，以辅助交叉验证。可选择哪些回答进入后续研究上下文。
+- **学术公式与文件**：支持数学公式、LaTeX、PDF、Word、Excel/CSV、Jupyter Notebook、Markdown、科研代码及图片，便于开展论文阅读、理论推导和数值计算。
+- **长程研究上下文**：估算上下文使用情况，提前提示上下文压力，并支持生成研究交接摘要以继续研究。
+- **学术 Skills**：内置数理推导审查、论文深度精读、LaTeX 润色、实验设计与统计检验、文献综述等研究 Skills，也支持自定义及发现本机 Claude 和 Codex Skills。
+- **本地研究资料管理**：使用 SQLite 持久化研究会话，提供分组、标签、搜索，以及 Markdown / LaTeX 导出。
 
-- 双击 **`启动学术工作站(无黑框).vbs`**（推荐，直接弹出独立桌面窗口）
-- 或双击 **`启动学术工作站.bat`**（带终端日志，方便排查 CLI 状态）
+## 账号与隐私
 
-## 首次使用提示（CLI 订阅登录）
+Scholar **不共享开发者的 Claude、ChatGPT 或 Codex 账号，也不提供免费的 AI 服务额度**。
 
-本软件通过调用本机官方 `claude` 和 `codex` CLI 复用你的现有订阅额度。如果软件中提示某个 CLI 未登录，只需在 PowerShell 中运行一次对应命令完成登录即可：
+- 每位用户需要自行安装官方 Claude Code CLI 和 Codex CLI，并使用自己的账号完成登录。
+- Scholar 调用用户计算机上的 CLI，使用该用户自己的模型权限、订阅或 API 配置及相应额度。
+- Scholar 的会话数据、附件和应用状态保存在本地的 `data/` 目录中；源码仓库不包含开发者的聊天记录、本地数据库、浏览器配置、虚拟环境或账号凭证。
+- 模型请求仍由相应的 AI 服务处理；提供给模型的研究内容和附件可能发送至对应服务。请遵循所在机构及服务提供方的数据使用政策。
 
-- Claude 登录：`claude`
-- Codex 登录：`codex login`
+## 安装与启动（Windows）
+
+1. 下载或克隆本仓库，进入 Scholar 项目目录。
+2. 安装 Python（建议 3.11 或更高版本），以及官方 Claude Code CLI 和 Codex CLI。
+3. 在项目目录打开 PowerShell，创建虚拟环境并安装依赖：
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+4. 根据官方 CLI 的提示登录自己的账号：
+
+```powershell
+claude
+codex login
+```
+
+5. 双击 **Scholar.vbs** 启动独立桌面窗口，或双击 **Scholar.bat** 查看终端日志并启动。
+
+## 项目定位
+
+Scholar 不是新的基础模型，而是一个面向学术研究流程的独立、多模型工作台。它的目标是让科研人员利用自己已有的 AI 工具，系统地展开文献阅读、假设构建、理论推导、代码计算和结果复核。不同模型给出一致结果并不等于数学或物理证明，关键研究结论仍应独立检验。
+
+本项目并非 Anthropic 或 OpenAI 的官方产品。
