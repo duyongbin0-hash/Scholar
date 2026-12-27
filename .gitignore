@@ -1,0 +1,26 @@
+# Local Python environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Scholar runtime data: database, uploads, logs, browser profile
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.log
+
+# Local credentials and editor configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
