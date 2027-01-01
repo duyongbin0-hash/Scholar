@@ -2,25 +2,36 @@ import asyncio
 import json
 import os
 import shutil
+import socket
 import tempfile
 import time
 import uuid
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
-from .database import GENERATED_DIR, UPLOADS_DIR
-from .vpn_guard import apply_proxy_env, assert_vpn_safe
+from .database import GENERATED_DIR, UPLOADS_DIR, WORKSPACES_DIR
+from .vpn_guard import apply_proxy_env, assert_vpn_safe, check_vpn_status
 
 CODEX_GENERATED_DIR = Path.home() / ".codex" / "generated_images"
 GEN_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
 
 
+def get_conv_workspace_dir(conv_id: str) -> Path:
+    """Return a persistent per-conversation shared workspace dir for Claude & Codex scripts/data."""
+    safe_id = Path(conv_id).name if conv_id else "misc"
+    ws = WORKSPACES_DIR / safe_id
+    ws.mkdir(parents=True, exist_ok=True)
+    return ws
+
+
 def _collect_and_persist_generated_images(
     conv_id: str,
-    tmp_dir: Optional[Path],
+    work_dir: Optional[Path],
     thread_id: Optional[str] = None,
+    since_epoch: float = 0.0,
 ) -> List[Dict[str, Any]]:
-    """Collect images created by Codex (~/.codex/generated_images/<thread_id>/) or inside tmp_dir."""
+    """Collect images created during THIS turn by Codex (~/.codex/generated_images/<thread_id>/) or inside work_dir."""
     candidates: List[Path] = []
     if thread_id:
         gdir = CODEX_GENERATED_DIR / thread_id
@@ -28,9 +39,14 @@ def _collect_and_persist_generated_images(
             for f in sorted(gdir.rglob("*")):
                 if f.is_file() and f.suffix.lower() in GEN_IMAGE_EXTS:
                     candidates.append(f)
-    if tmp_dir and tmp_dir.is_dir():
-        for f in sorted(tmp_dir.rglob("*")):
+    if work_dir and work_dir.is_dir():
+        for f in sorted(work_dir.rglob("*")):
             if f.is_file() and f.suffix.lower() in GEN_IMAGE_EXTS:
+                try:
+                    if since_epoch > 0 and f.stat().st_mtime < since_epoch - 1.0:
+                        continue
+                except OSError:
+                    continue
                 candidates.append(f)
 
     if not candidates:
@@ -46,7 +62,7 @@ def _collect_and_persist_generated_images(
             continue
         seen.add(rp)
         try:
-            if src.stat().st_size == 0 or src.stat().st_size > 12 * 1024 * 1024:
+            if src.stat().st_size == 0 or src.stat().st_size > 100 * 1024 * 1024:
                 continue
             safe_name = f"{uuid.uuid4().hex[:8]}_{src.name}"
             dest = dest_dir / safe_name
@@ -55,7 +71,7 @@ def _collect_and_persist_generated_images(
                 {
                     "filename": src.name,
                     "stored_name": safe_name,
-                    "url": f"/api/generated/{conv_id or 'misc'}/{safe_name}",
+                    "url": f"api/generated/{conv_id or 'misc'}/{safe_name}",
                 }
             )
         except Exception:
@@ -65,10 +81,138 @@ def _collect_and_persist_generated_images(
 # Track active running subprocesses per stream_id so users can cancel mid-generation
 ACTIVE_PROCS: Dict[str, List[asyncio.subprocess.Process]] = {}
 
+_NETWORK_ERR_KEYWORDS = (
+    "os error 11001",
+    "不知道这样的主机",
+    "getaddrinfo",
+    "name or service not known",
+    "nodename nor servname",
+    "stream disconnected",
+    "reconnecting",
+    "connection reset",
+    "connection refused",
+    "connection aborted",
+    "connection closed",
+    "broken pipe",
+    "unexpected eof",
+    "timed out",
+    "timeout",
+    "network is unreachable",
+    "host is unreachable",
+    "no route to host",
+    "econnreset",
+    "etimedout",
+    "enotfound",
+    "eai_again",
+    "fetch failed",
+    "socket hang up",
+    "failed to connect",
+    "unable to connect",
+    "dns",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway",
+    "remote host closed",
+    "proxy error",
+)
+
+_AUTH_ERR_KEYWORDS = (
+    "not logged in",
+    "unauthorized",
+    "invalid api key",
+    "authentication_error",
+    "oauth",
+    "please run `claude",
+    "codex login",
+)
+
+
+def _is_transient_reconnect_notice(msg: str) -> bool:
+    low = (msg or "").lower()
+    return "reconnecting" in low and ("1/" in low or "2/" in low or "3/" in low or "4/" in low or "..." in low)
+
+
+def _is_network_error(msg: str) -> bool:
+    low = (msg or "").lower()
+    if not low:
+        return False
+    if any(a in low for a in _AUTH_ERR_KEYWORDS):
+        return False
+    return any(k in low for k in _NETWORK_ERR_KEYWORDS)
+
+
+def _probe_egress_reachable(provider: str, settings: Dict[str, Any]) -> Tuple[bool, str]:
+    """
+    Check if VPN is safe AND the provider API host is reachable via DNS/TCP.
+    Never sends any external packet when VPN kill switch is enabled and VPN is down.
+    """
+    vpn = check_vpn_status(settings)
+    if vpn["enabled"] and not vpn["safe"]:
+        return False, "⏸ 断网 / VPN 已断开，已暂停等待 VPN 恢复"
+
+    proxy_url = (settings.get("proxy_url") or "").strip()
+    if proxy_url:
+        try:
+            parsed = urlparse(proxy_url)
+            host = parsed.hostname or "127.0.0.1"
+            port = parsed.port or 7890
+            with socket.create_connection((host, port), timeout=3.0):
+                return True, ""
+        except Exception:
+            return False, "⏸ 本地代理暂不可达，已暂停等待恢复"
+
+    target_host = "api.anthropic.com" if provider == "claude" else "api.openai.com"
+    try:
+        with socket.create_connection((target_host, 443), timeout=3.5):
+            return True, ""
+    except Exception:
+        return False, "⏸ 网络已断开，已暂停等待通网后自动续跑"
+
+
+async def _wait_for_network_recovery(
+    provider: str,
+    settings: Dict[str, Any],
+    max_wait_sec: float = 7200.0,
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """Pause cleanly while network/VPN is down, yielding live status updates until restored."""
+    pause_t0 = time.monotonic()
+    while True:
+        ok, reason = await asyncio.to_thread(_probe_egress_reachable, provider, settings)
+        if ok:
+            yield {"type": "status", "provider": provider, "text": "🌐 网络已恢复，正在自动断点续跑"}
+            return
+        waited = int(time.monotonic() - pause_t0)
+        if waited >= max_wait_sec:
+            yield {"type": "error", "provider": provider, "error": "断网等待超时（超过 2 小时），已停止自动续跑。"}
+            return
+        yield {"type": "status", "provider": provider, "text": f"{reason} ({waited}s)"}
+        await asyncio.sleep(4.0)
+
+
+async def _iter_stdout_lines(stream: asyncio.StreamReader) -> AsyncGenerator[bytes, None]:
+    """Read newline-delimited stdout lines of arbitrary length without asyncio's 64 KiB readline() limit."""
+    buf = bytearray()
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            if buf:
+                yield bytes(buf)
+            break
+        buf.extend(chunk)
+        while True:
+            nl = buf.find(b"\n")
+            if nl == -1:
+                break
+            line = bytes(buf[:nl])
+            del buf[: nl + 1]
+            yield line
+
 
 def _refresh_windows_path() -> str:
     """Include WinGet Links and user-level PATH entries even if started from an older shell."""
     parts = [os.environ.get("PATH", "")]
+    if os.name != "nt":
+        return parts[0]
     local_app = os.environ.get("LOCALAPPDATA", "")
     user_profile = os.environ.get("USERPROFILE", "")
     extra_dirs = [
@@ -96,6 +240,8 @@ def find_cli_binary(name: str, custom_path: str = "") -> Optional[str]:
     found = shutil.which(name, path=search_path)
     if found:
         return found
+    if os.name != "nt":
+        return None
     # Fallback search inside WinGet Packages (prefer top-level package binaries)
     local_app = os.environ.get("LOCALAPPDATA", "")
     winget_pkgs = Path(local_app) / "Microsoft" / "WinGet" / "Packages"
@@ -171,7 +317,8 @@ async def check_cli_status(settings: Dict[str, Any]) -> Dict[str, Any]:
             _, ver_txt = await _run_quick(exe, ["--version"])
             ver = ver_txt.splitlines()[0] if ver_txt else ""
             _, login_txt = await _run_quick(exe, ["login", "status"])
-            logged_in = "logged in" in login_txt.lower()
+            low = login_txt.lower()
+            logged_in = "logged in" in low and "not logged in" not in low
             hint = login_txt.splitlines()[0] if login_txt else ("已登录" if logged_in else "未登录")
             if "chatgpt" in hint.lower():
                 hint = "ChatGPT 会员已登录"
@@ -331,7 +478,7 @@ def discover_local_models() -> Dict[str, Any]:
     if not codex_models:
         codex_models = [{
             "id": "default",
-            "label": "Codex 默认",
+            "label": "Codex",
             "context_window": 272000,
             "effort_levels": ["low", "medium", "high", "xhigh", "max"],
             "default_effort": codex_default_effort or "high",
@@ -389,7 +536,7 @@ async def run_claude_stream(
         yield {
             "type": "error",
             "provider": "claude",
-            "error": "未找到本机 claude CLI。请先安装 Claude Code CLI 或在设置中指定路径。",
+            "error": "未找到云端 claude CLI。请先安装 Claude Code CLI 或在设置中指定路径。",
         }
         return
 
@@ -434,150 +581,191 @@ async def run_claude_stream(
     env["PYTHONIOENCODING"] = "utf-8"
     apply_proxy_env(env, settings)
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix="scholar-claude-"))
+    work_dir = get_conv_workspace_dir(conv_id)
+    turn_start_epoch = time.time()
     t0 = time.monotonic()
     creationflags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=str(tmp_dir),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=env,
-        creationflags=creationflags,
-    )
-    register_proc(stream_id, proc)
 
     full_text = ""
     thinking_text = ""
     detected_model = model if model != "default" else "claude"
     usage_info: Dict[str, int] = {}
+    claude_session_id: Optional[str] = None
+    max_resume_attempts = 12
 
-    try:
-        assert proc.stdin is not None
-        proc.stdin.write(prompt.encode("utf-8"))
-        await proc.stdin.drain()
-        proc.stdin.close()
+    for attempt in range(max_resume_attempts + 1):
+        run_cmd = list(cmd)
+        run_prompt = prompt
+        if attempt > 0 and claude_session_id:
+            run_cmd.extend(["--resume", claude_session_id])
+            run_prompt = (
+                "刚才因网络短暂中断暂停，现在网络已恢复。"
+                "请直接接着刚才中断前的进度继续完成推导与回答（工作区中已保存的脚本与文件均在），无需重复已输出的内容。"
+            )
+            if full_text and not full_text.endswith("\n"):
+                full_text += "\n\n"
+                yield {"type": "delta", "provider": "claude", "text": "\n\n"}
 
-        assert proc.stdout is not None
-        while True:
-            raw_line = await proc.stdout.readline()
-            if not raw_line:
-                break
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line:
-                continue
-            try:
-                evt = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        proc = await asyncio.create_subprocess_exec(
+            *run_cmd,
+            cwd=str(work_dir),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+            limit=16 * 1024 * 1024,
+            creationflags=creationflags,
+        )
+        register_proc(stream_id, proc)
 
-            etype = evt.get("type", "")
-            # Partial streaming deltas (Anthropic stream_event)
-            if etype == "stream_event":
-                inner = evt.get("event", {})
-                itype = inner.get("type", "")
-                if itype == "message_start":
-                    m = inner.get("message", {}).get("model")
-                    if m:
-                        detected_model = m
-                elif itype == "content_block_start":
-                    cb = inner.get("content_block") or {}
-                    cb_type = cb.get("type", "")
-                    if cb_type == "thinking":
-                        yield {"type": "status", "provider": "claude", "text": "正在深度思考"}
-                    elif cb_type == "tool_use":
-                        tname = str(cb.get("name") or "")
-                        low = tname.lower()
-                        if "alphaxiv" in low:
-                            yield {"type": "status", "provider": "claude", "text": "正在查阅 alphaXiv 论文"}
-                        elif "scispace" in low:
-                            yield {"type": "status", "provider": "claude", "text": "正在检索 SciSpace 文献"}
-                        elif "pubmed" in low or "biorxiv" in low or "chembl" in low or "openalex" in low:
-                            yield {"type": "status", "provider": "claude", "text": f"正在检索学术库 ({tname.split('__')[1] if '__' in tname else tname})"}
-                        elif "web" in low or "search" in low or tname.startswith("mcp__"):
-                            yield {"type": "status", "provider": "claude", "text": "正在联网检索"}
-                        elif tname in ("Bash", "PowerShell", "Write", "Edit"):
-                            yield {"type": "status", "provider": "claude", "text": "正在数值计算 / 绘图"}
-                        elif tname:
-                            yield {"type": "status", "provider": "claude", "text": f"正在调用 {tname}"}
-                elif itype == "content_block_delta":
-                    delta = inner.get("delta", {})
-                    dtype = delta.get("type", "")
-                    if dtype == "text_delta":
-                        chunk = delta.get("text", "")
-                        if chunk:
-                            full_text += chunk
-                            yield {"type": "delta", "provider": "claude", "text": chunk}
-                    elif dtype == "thinking_delta":
-                        tchunk = delta.get("thinking", "")
-                        if tchunk:
-                            thinking_text += tchunk
-                            yield {"type": "thinking", "provider": "claude", "text": tchunk}
+        attempt_text = ""
+        attempt_error = ""
 
-            elif etype == "assistant":
-                msg_obj = evt.get("message", {})
-                if msg_obj.get("model"):
-                    detected_model = msg_obj["model"]
-                # If partial deltas were not emitted, extract final assistant text
-                if not full_text:
-                    for blk in msg_obj.get("content", []):
-                        if blk.get("type") == "text" and blk.get("text"):
-                            full_text += blk["text"]
-                            yield {"type": "delta", "provider": "claude", "text": blk["text"]}
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(run_prompt.encode("utf-8"))
+            await proc.stdin.drain()
+            proc.stdin.close()
 
-            elif etype == "result":
-                raw_u = evt.get("usage") or {}
-                if isinstance(raw_u, dict) and raw_u:
-                    in_tok = int(raw_u.get("input_tokens", 0) or 0)
-                    cache_read = int(raw_u.get("cache_read_input_tokens", 0) or 0)
-                    cache_create = int(raw_u.get("cache_creation_input_tokens", 0) or 0)
-                    out_tok = int(raw_u.get("output_tokens", 0) or 0)
-                    out_det = raw_u.get("output_tokens_details") or {}
-                    reason_tok = int(out_det.get("reasoning_tokens", 0) or 0)
-                    total_in = in_tok + cache_read + cache_create
-                    usage_info = {
-                        "inputTokens": total_in,
-                        "cachedInputTokens": cache_read,
-                        "outputTokens": out_tok,
-                        "reasoningTokens": reason_tok,
-                        "totalTokens": total_in + out_tok,
-                    }
-                if evt.get("is_error"):
-                    err_msg = evt.get("result") or "Claude CLI 返回错误"
-                    yield {"type": "error", "provider": "claude", "error": str(err_msg)}
-                    return
-                if not full_text and evt.get("result"):
-                    full_text = str(evt["result"])
-                    yield {"type": "delta", "provider": "claude", "text": full_text}
+            assert proc.stdout is not None
+            async for raw_line in _iter_stdout_lines(proc.stdout):
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    evt = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
 
-        await proc.wait()
-        stderr_txt = ""
-        if proc.stderr:
-            stderr_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
+                sid = evt.get("session_id")
+                if isinstance(sid, str) and sid.strip():
+                    claude_session_id = sid.strip()
 
-        if proc.returncode != 0 and not full_text:
-            hint = stderr_txt or f"Claude CLI 退出码 {proc.returncode}"
-            if "login" in hint.lower() or "auth" in hint.lower() or "sign in" in hint.lower():
-                hint = f"Claude CLI 尚未登录，请先在终端运行 `claude` 完成订阅登录后重试。\n详情: {hint}"
-            yield {"type": "error", "provider": "claude", "error": hint}
+                etype = evt.get("type", "")
+                if etype == "stream_event":
+                    inner = evt.get("event", {})
+                    itype = inner.get("type", "")
+                    if itype == "message_start":
+                        m = inner.get("message", {}).get("model")
+                        if m:
+                            detected_model = m
+                    elif itype == "content_block_start":
+                        cb = inner.get("content_block") or {}
+                        cb_type = cb.get("type", "")
+                        if cb_type == "thinking":
+                            yield {"type": "status", "provider": "claude", "text": "正在深度思考"}
+                        elif cb_type == "tool_use":
+                            tname = str(cb.get("name") or "")
+                            low = tname.lower()
+                            if "alphaxiv" in low:
+                                yield {"type": "status", "provider": "claude", "text": "正在查阅 alphaXiv 论文"}
+                            elif "scispace" in low:
+                                yield {"type": "status", "provider": "claude", "text": "正在检索 SciSpace 文献"}
+                            elif "pubmed" in low or "biorxiv" in low or "chembl" in low or "openalex" in low:
+                                yield {"type": "status", "provider": "claude", "text": f"正在检索学术库 ({tname.split('__')[1] if '__' in tname else tname})"}
+                            elif "web" in low or "search" in low or tname.startswith("mcp__"):
+                                yield {"type": "status", "provider": "claude", "text": "正在联网检索"}
+                            elif tname in ("Bash", "PowerShell", "Write", "Edit"):
+                                yield {"type": "status", "provider": "claude", "text": "正在数值计算 / 绘图"}
+                            elif tname:
+                                yield {"type": "status", "provider": "claude", "text": f"正在调用 {tname}"}
+                    elif itype == "content_block_delta":
+                        delta = inner.get("delta", {})
+                        dtype = delta.get("type", "")
+                        if dtype == "text_delta":
+                            chunk = delta.get("text", "")
+                            if chunk:
+                                attempt_text += chunk
+                                full_text += chunk
+                                yield {"type": "delta", "provider": "claude", "text": chunk}
+                        elif dtype == "thinking_delta":
+                            tchunk = delta.get("thinking", "")
+                            if tchunk:
+                                thinking_text += tchunk
+                                yield {"type": "thinking", "provider": "claude", "text": tchunk}
+
+                elif etype == "assistant":
+                    msg_obj = evt.get("message", {})
+                    if msg_obj.get("model"):
+                        detected_model = msg_obj["model"]
+                    if not attempt_text:
+                        for blk in msg_obj.get("content", []):
+                            if blk.get("type") == "text" and blk.get("text"):
+                                attempt_text += blk["text"]
+                                full_text += blk["text"]
+                                yield {"type": "delta", "provider": "claude", "text": blk["text"]}
+
+                elif etype == "result":
+                    raw_u = evt.get("usage") or {}
+                    if isinstance(raw_u, dict) and raw_u:
+                        in_tok = int(raw_u.get("input_tokens", 0) or 0)
+                        cache_read = int(raw_u.get("cache_read_input_tokens", 0) or 0)
+                        cache_create = int(raw_u.get("cache_creation_input_tokens", 0) or 0)
+                        out_tok = int(raw_u.get("output_tokens", 0) or 0)
+                        out_det = raw_u.get("output_tokens_details") or {}
+                        reason_tok = int(out_det.get("reasoning_tokens", 0) or 0)
+                        total_in = in_tok + cache_read + cache_create
+                        usage_info = {
+                            "inputTokens": int(usage_info.get("inputTokens", 0)) + total_in,
+                            "cachedInputTokens": int(usage_info.get("cachedInputTokens", 0)) + cache_read,
+                            "outputTokens": int(usage_info.get("outputTokens", 0)) + out_tok,
+                            "reasoningTokens": int(usage_info.get("reasoningTokens", 0)) + reason_tok,
+                            "totalTokens": int(usage_info.get("totalTokens", 0)) + total_in + out_tok,
+                        }
+                    if evt.get("is_error"):
+                        attempt_error = str(evt.get("result") or "Claude CLI 返回错误")
+                        break
+                    if not attempt_text and evt.get("result"):
+                        attempt_text = str(evt["result"])
+                        full_text += attempt_text
+                        yield {"type": "delta", "provider": "claude", "text": attempt_text}
+
+            await proc.wait()
+            stderr_txt = ""
+            if proc.stderr:
+                stderr_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
+
+            err_combined = attempt_error or (stderr_txt if proc.returncode != 0 else "")
+            if err_combined and (attempt_error or not attempt_text):
+                if _is_network_error(err_combined) and attempt < max_resume_attempts:
+                    # Pause cleanly until VPN & internet return, then auto-resume!
+                    timed_out = False
+                    async for wait_evt in _wait_for_network_recovery("claude", settings):
+                        if wait_evt.get("type") == "error":
+                            timed_out = True
+                            yield wait_evt
+                            return
+                        yield wait_evt
+                    if not timed_out:
+                        continue
+
+                hint = err_combined or f"Claude CLI 退出码 {proc.returncode}"
+                if "login" in hint.lower() or "auth" in hint.lower() or "sign in" in hint.lower():
+                    hint = f"Claude CLI 尚未登录，请先在终端运行 `claude` 完成订阅登录后重试。\n详情: {hint}"
+                yield {"type": "error", "provider": "claude", "error": hint}
+                return
+
+            # Success!
+            gen_imgs = _collect_and_persist_generated_images(conv_id, work_dir, None, since_epoch=turn_start_epoch)
+            label_model = f"{detected_model} ({effort})" if (effort and effort != "default") else detected_model
+            yield {
+                "type": "done",
+                "provider": "claude",
+                "model_name": label_model,
+                "content": full_text,
+                "thinking": thinking_text,
+                "usage": usage_info,
+                "generated_images": gen_imgs,
+                "duration_ms": int((time.monotonic() - t0) * 1000),
+            }
             return
-
-        gen_imgs = _collect_and_persist_generated_images(conv_id, tmp_dir, None)
-        label_model = f"{detected_model} ({effort})" if (effort and effort != "default") else detected_model
-        yield {
-            "type": "done",
-            "provider": "claude",
-            "model_name": label_model,
-            "content": full_text,
-            "thinking": thinking_text,
-            "usage": usage_info,
-            "generated_images": gen_imgs,
-            "duration_ms": int((time.monotonic() - t0) * 1000),
-        }
-    finally:
-        unregister_proc(stream_id, proc)
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            unregister_proc(stream_id, proc)
 
 
 async def run_codex_stream(
@@ -601,7 +789,7 @@ async def run_codex_stream(
         yield {
             "type": "error",
             "provider": "codex",
-            "error": "未找到本机 codex CLI。请先安装 OpenAI Codex CLI 或在设置中指定路径。",
+            "error": "未找到云端 codex CLI。请先安装 OpenAI Codex CLI 或在设置中指定路径。",
         }
         return
 
@@ -632,140 +820,206 @@ async def run_codex_stream(
     env["PYTHONIOENCODING"] = "utf-8"
     apply_proxy_env(env, settings)
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix="scholar-codex-"))
+    work_dir = get_conv_workspace_dir(conv_id)
+    turn_start_epoch = time.time()
     t0 = time.monotonic()
     creationflags = 0x08000000 if os.name == "nt" else 0
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=str(tmp_dir),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=env,
-        creationflags=creationflags,
-    )
-    register_proc(stream_id, proc)
 
     full_text = ""
     thinking_text = ""
     detected_model = model if model != "default" else "codex"
-    emitted_via_delta = False
     codex_thread_id: Optional[str] = None
     usage_info: Dict[str, int] = {}
+    max_resume_attempts = 12
 
-    try:
-        assert proc.stdin is not None
-        proc.stdin.write(prompt.encode("utf-8"))
-        await proc.stdin.drain()
-        proc.stdin.close()
+    for attempt in range(max_resume_attempts + 1):
+        if attempt > 0 and codex_thread_id:
+            run_cmd = [
+                exe,
+                "exec",
+                "resume",
+                "--json",
+                "--skip-git-repo-check",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--web-search",
+                "live" if web_search else "disabled",
+            ]
+            if model and model != "default":
+                run_cmd.extend(["-m", model])
+            if effort and effort != "default":
+                run_cmd.extend(["--effort", effort])
+            run_cmd.extend([codex_thread_id, "-"])
+            run_prompt = (
+                "刚才因网络短暂中断暂停，现在网络已恢复。"
+                "请直接接着刚才中断前的进度继续完成推导与回答（工作区中已保存的脚本与文件均在），无需重复已输出的内容。"
+            )
+            if full_text and not full_text.endswith("\n"):
+                full_text += "\n\n"
+                yield {"type": "delta", "provider": "codex", "text": "\n\n"}
+        else:
+            run_cmd = list(cmd)
+            run_prompt = prompt
 
-        assert proc.stdout is not None
-        while True:
-            raw_line = await proc.stdout.readline()
-            if not raw_line:
-                break
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line:
-                continue
-            try:
-                evt = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        proc = await asyncio.create_subprocess_exec(
+            *run_cmd,
+            cwd=str(work_dir),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+            limit=16 * 1024 * 1024,
+            creationflags=creationflags,
+        )
+        register_proc(stream_id, proc)
 
-            etype = evt.get("type", "")
-            # Handle codex exec --json event variants across versions
-            if etype == "thread.started":
-                tid = str(evt.get("thread_id") or "").strip()
-                if tid:
-                    codex_thread_id = tid
-            elif etype == "turn.completed":
-                raw_u = evt.get("usage") or {}
-                if isinstance(raw_u, dict) and raw_u:
-                    in_tok = int(raw_u.get("input_tokens", 0) or 0)
-                    cached_tok = int(raw_u.get("cached_input_tokens", 0) or 0)
-                    out_tok = int(raw_u.get("output_tokens", 0) or 0)
-                    reason_tok = int(raw_u.get("reasoning_output_tokens", 0) or 0)
-                    usage_info = {
-                        "inputTokens": in_tok,
-                        "cachedInputTokens": cached_tok,
-                        "outputTokens": out_tok,
-                        "reasoningTokens": reason_tok,
-                        "totalTokens": in_tok + out_tok,
-                    }
-            elif etype == "item.started":
-                item = evt.get("item") or {}
-                itype = item.get("type", "")
-                if itype == "reasoning":
-                    yield {"type": "status", "provider": "codex", "text": "正在深度思考"}
-                elif "search" in itype.lower() or "web" in itype.lower():
-                    yield {"type": "status", "provider": "codex", "text": "正在联网检索"}
-                elif itype == "mcp_tool_call":
-                    srv = str(item.get("server") or item.get("tool") or "学术工具")
-                    yield {"type": "status", "provider": "codex", "text": f"正在调用 {srv}"}
-                elif itype in ("command_execution", "tool_call"):
-                    yield {"type": "status", "provider": "codex", "text": "正在执行本机计算 / 工具"}
-            elif etype in ("item.agent_message.delta", "agent_message.delta", "response.output_text.delta"):
-                chunk = evt.get("delta") or evt.get("text") or ""
-                if chunk:
-                    emitted_via_delta = True
-                    full_text += chunk
-                    yield {"type": "delta", "provider": "codex", "text": chunk}
+        attempt_text = ""
+        emitted_via_delta = False
+        attempt_error = ""
+        turn_completed = False
 
-            elif etype in ("item.reasoning.delta", "reasoning.delta"):
-                tchunk = evt.get("delta") or evt.get("text") or ""
-                if tchunk:
-                    thinking_text += tchunk
-                    yield {"type": "thinking", "provider": "codex", "text": tchunk}
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(run_prompt.encode("utf-8"))
+            await proc.stdin.drain()
+            proc.stdin.close()
 
-            elif etype == "item.completed":
-                item = evt.get("item", {})
-                itype = item.get("type", "")
-                if itype in ("agent_message", "message"):
-                    txt = item.get("text", "")
-                    if not txt and isinstance(item.get("content"), list):
-                        txt = "".join(
-                            c.get("text", "") for c in item["content"] if isinstance(c, dict)
-                        )
-                    if txt and not emitted_via_delta:
-                        full_text += txt
-                        yield {"type": "delta", "provider": "codex", "text": txt}
-                elif itype == "reasoning":
-                    rtxt = item.get("text", "")
-                    if rtxt and not thinking_text:
-                        thinking_text += rtxt
-                        yield {"type": "thinking", "provider": "codex", "text": rtxt}
+            assert proc.stdout is not None
+            async for raw_line in _iter_stdout_lines(proc.stdout):
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    evt = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
 
-            elif etype in ("error", "turn.failed"):
-                err_obj = evt.get("error") or evt.get("message") or "Codex CLI 返回错误"
-                if isinstance(err_obj, dict):
-                    err_obj = err_obj.get("message", str(err_obj))
-                yield {"type": "error", "provider": "codex", "error": str(err_obj)}
+                etype = evt.get("type", "")
+                if etype == "thread.started":
+                    tid = str(evt.get("thread_id") or "").strip()
+                    if tid:
+                        codex_thread_id = tid
+                elif etype == "turn.completed":
+                    turn_completed = True
+                    raw_u = evt.get("usage") or {}
+                    if isinstance(raw_u, dict) and raw_u:
+                        in_tok = int(raw_u.get("input_tokens", 0) or 0)
+                        cached_tok = int(raw_u.get("cached_input_tokens", 0) or 0)
+                        out_tok = int(raw_u.get("output_tokens", 0) or 0)
+                        reason_tok = int(raw_u.get("reasoning_output_tokens", 0) or 0)
+                        usage_info = {
+                            "inputTokens": int(usage_info.get("inputTokens", 0)) + in_tok,
+                            "cachedInputTokens": int(usage_info.get("cachedInputTokens", 0)) + cached_tok,
+                            "outputTokens": int(usage_info.get("outputTokens", 0)) + out_tok,
+                            "reasoningTokens": int(usage_info.get("reasoningTokens", 0)) + reason_tok,
+                            "totalTokens": int(usage_info.get("totalTokens", 0)) + in_tok + out_tok,
+                        }
+                elif etype == "item.started":
+                    item = evt.get("item") or {}
+                    itype = item.get("type", "")
+                    if itype == "reasoning":
+                        yield {"type": "status", "provider": "codex", "text": "正在深度思考"}
+                    elif "search" in itype.lower() or "web" in itype.lower():
+                        yield {"type": "status", "provider": "codex", "text": "正在联网检索"}
+                    elif itype == "mcp_tool_call":
+                        srv = str(item.get("server") or item.get("tool") or "学术工具")
+                        yield {"type": "status", "provider": "codex", "text": f"正在调用 {srv}"}
+                    elif itype in ("command_execution", "tool_call"):
+                        yield {"type": "status", "provider": "codex", "text": "正在执行本机计算 / 工具"}
+                elif etype in ("item.agent_message.delta", "agent_message.delta", "response.output_text.delta"):
+                    chunk = evt.get("delta") or evt.get("text") or ""
+                    if chunk:
+                        emitted_via_delta = True
+                        attempt_text += chunk
+                        full_text += chunk
+                        yield {"type": "delta", "provider": "codex", "text": chunk}
+
+                elif etype in ("item.reasoning.delta", "reasoning.delta"):
+                    tchunk = evt.get("delta") or evt.get("text") or ""
+                    if tchunk:
+                        thinking_text += tchunk
+                        yield {"type": "thinking", "provider": "codex", "text": tchunk}
+
+                elif etype == "item.completed":
+                    item = evt.get("item", {})
+                    itype = item.get("type", "")
+                    if itype in ("agent_message", "message"):
+                        txt = item.get("text", "")
+                        if not txt and isinstance(item.get("content"), list):
+                            txt = "".join(
+                                c.get("text", "") for c in item["content"] if isinstance(c, dict)
+                            )
+                        if txt and not emitted_via_delta:
+                            attempt_text += txt
+                            full_text += txt
+                            yield {"type": "delta", "provider": "codex", "text": txt}
+                    elif itype == "reasoning":
+                        rtxt = item.get("text", "")
+                        if rtxt and not thinking_text:
+                            thinking_text += rtxt
+                            yield {"type": "thinking", "provider": "codex", "text": rtxt}
+
+                elif etype == "error":
+                    err_obj = evt.get("error") or evt.get("message") or ""
+                    if isinstance(err_obj, dict):
+                        err_obj = err_obj.get("message", str(err_obj))
+                    err_str = str(err_obj)
+                    # Do NOT kill Codex on transient "Reconnecting... 1/5 .. 5/5" status notices!
+                    if _is_transient_reconnect_notice(err_str):
+                        yield {"type": "status", "provider": "codex", "text": "网络波动，Codex 正在自动重连"}
+                        continue
+                    attempt_error = err_str or "Codex CLI 返回错误"
+                    break
+
+                elif etype == "turn.failed":
+                    err_obj = evt.get("error") or evt.get("message") or "Codex CLI 返回错误"
+                    if isinstance(err_obj, dict):
+                        err_obj = err_obj.get("message", str(err_obj))
+                    attempt_error = str(err_obj)
+                    break
+
+            await proc.wait()
+            stderr_txt = ""
+            if proc.stderr:
+                stderr_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
+
+            err_combined = attempt_error or (stderr_txt if (proc.returncode != 0 and not turn_completed) else "")
+            if err_combined and not turn_completed:
+                if _is_network_error(err_combined) and attempt < max_resume_attempts:
+                    # Pause cleanly until VPN & internet return, then auto-resume exact thread_id!
+                    timed_out = False
+                    async for wait_evt in _wait_for_network_recovery("codex", settings):
+                        if wait_evt.get("type") == "error":
+                            timed_out = True
+                            yield wait_evt
+                            return
+                        yield wait_evt
+                    if not timed_out:
+                        continue
+
+                hint = err_combined or f"Codex CLI 退出码 {proc.returncode}"
+                if "login" in hint.lower() or "auth" in hint.lower() or "unauthorized" in hint.lower():
+                    hint = f"Codex CLI 尚未登录，请先在终端运行 `codex login` 完成订阅登录后重试。\n详情: {hint}"
+                yield {"type": "error", "provider": "codex", "error": hint}
                 return
 
-        await proc.wait()
-        stderr_txt = ""
-        if proc.stderr:
-            stderr_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
-
-        if proc.returncode != 0 and not full_text:
-            hint = stderr_txt or f"Codex CLI 退出码 {proc.returncode}"
-            if "login" in hint.lower() or "auth" in hint.lower() or "unauthorized" in hint.lower():
-                hint = f"Codex CLI 尚未登录，请先在终端运行 `codex login` 完成订阅登录后重试。\n详情: {hint}"
-            yield {"type": "error", "provider": "codex", "error": hint}
+            # Success!
+            gen_imgs = _collect_and_persist_generated_images(conv_id, work_dir, codex_thread_id, since_epoch=turn_start_epoch)
+            label_model = f"{detected_model} ({effort})" if (effort and effort != "default") else detected_model
+            yield {
+                "type": "done",
+                "provider": "codex",
+                "model_name": label_model,
+                "content": full_text,
+                "thinking": thinking_text,
+                "usage": usage_info,
+                "generated_images": gen_imgs,
+                "duration_ms": int((time.monotonic() - t0) * 1000),
+            }
             return
-
-        gen_imgs = _collect_and_persist_generated_images(conv_id, tmp_dir, codex_thread_id)
-        label_model = f"{detected_model} ({effort})" if (effort and effort != "default") else detected_model
-        yield {
-            "type": "done",
-            "provider": "codex",
-            "model_name": label_model,
-            "content": full_text,
-            "thinking": thinking_text,
-            "usage": usage_info,
-            "generated_images": gen_imgs,
-            "duration_ms": int((time.monotonic() - t0) * 1000),
-        }
-    finally:
-        unregister_proc(stream_id, proc)
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            unregister_proc(stream_id, proc)

@@ -1,0 +1,61 @@
+#!/bin/bash
+# Guided setup in Chinese: web password, then the Codex and Claude sign-ins.
+# Usage: sudo scholar-setup
+AUTH="${SCHOLAR_AUTH_FILE:-/etc/scholar/auth.json}"
+trap : INT   # Ctrl+C only stops the current sign-in, then you can retry
+
+cli() { (cd /var/lib/scholar && sudo -u scholar env -i HOME=/var/lib/scholar PATH=/opt/scholar/bin:/usr/bin:/bin DISABLE_AUTOUPDATER=1 "$@" 2>&1); }
+codex_ok() { cli codex login status | grep -q '^Logged in'; }
+claude_ok() { cli claude auth status >/dev/null; }
+ask() { local a; read -r -p "$1" a || { echo; exit 1; }; [[ "$a" == [yY]* ]]; }
+pause() { read -r -p "$1" _ || { echo; exit 1; }; }
+line() { printf '\n==================================================\n%s\n==================================================\n' "$1"; }
+
+line "第 1 步（共 3 步）：网页访问密码"
+if [ ! -s "$AUTH" ] || ask "已经设置过密码。要重新设置吗？输入 y 或 n，再按回车: "; then
+    echo
+    echo "· 先切换到英文输入法"
+    echo "· 输入密码时屏幕上什么都不显示，这是正常的，输完按回车"
+    echo
+    until scholar-password; do echo; ask "没有设置成功。要再试一次吗？(y/n): " || break; done
+fi
+
+line "第 2 步（共 3 步）：登录 Codex"
+while ! codex_ok; do
+    cat <<'T'
+按回车后会出现一段英文，照下面做：
+  1. 按住 Ctrl 点击 https://auth.openai.com/codex/device
+  2. 在网页里登录你的 ChatGPT 账号
+  3. 把终端里的一次性代码（形如 XXXX-XXXXX）输入网页，点继续
+  4. 回到这里等几秒，会自动进入下一步
+网页如果提示要先开启“设备代码”登录，到 ChatGPT 的 设置 > 安全 里打开，再重试。
+T
+    pause "准备好了就按回车: "
+    scholar-login codex
+    codex_ok && break
+    echo; ask "Codex 还没登录成功。要再试一次吗？(y/n): " || break
+done
+codex_ok && echo "✔ Codex 已登录"
+
+line "第 3 步（共 3 步）：登录 Claude"
+while ! claude_ok; do
+    cat <<'T'
+按回车后会出现一个 https://claude.ai/ 开头的网址，照下面做：
+  1. 按住 Ctrl 点击那个网址
+  2. 在网页里登录你的 Claude 账号，点授权
+  3. 网页会显示一串代码，点复制
+  4. 回到这里，按 Ctrl+V 粘贴，再按回车
+T
+    pause "准备好了就按回车: "
+    scholar-login claude
+    claude_ok && break
+    echo; ask "Claude 还没登录成功。要再试一次吗？(y/n): " || break
+done
+claude_ok && echo "✔ Claude 已登录"
+
+line "结果"
+[ -s "$AUTH" ] && echo "访问密码：已设置" || echo "访问密码：未设置"
+codex_ok && echo "Codex  ：已登录" || echo "Codex  ：未登录"
+claude_ok && echo "Claude ：已登录" || echo "Claude ：未登录"
+echo "网址   ：https://example.com/scholar/"
+echo "没完成的步骤，重新运行同一条命令就能继续。"

@@ -4,6 +4,7 @@ import os
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -16,6 +17,7 @@ _CODEX_CACHE: Dict[str, Any] = {"data": None, "fetchedAt": 0.0}
 
 _CLAUDE_LOCK = threading.Lock()
 _CLAUDE_CACHE: Dict[str, Any] = {"data": None, "fetchedAt": 0.0}
+_CLAUDE_REFRESH_LOCK = threading.Lock()
 
 
 def _fmt_codex_win(w: dict) -> Optional[Dict[str, Any]]:
@@ -156,6 +158,43 @@ def _fmt_claude_win(w: Any, default_mins: int) -> Optional[Dict[str, Any]]:
     }
 
 
+def _urlopen(req: urllib.request.Request, settings: Dict[str, Any], timeout: int = 10):
+    proxy_url = (settings.get("proxy_url") or "").strip()
+    if proxy_url:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        )
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _refresh_claude_oauth_token(
+    cred_path: Path, settings: Dict[str, Any], failed_token: str = ""
+) -> Optional[str]:
+    """
+    Ask the official CLI to refresh its own login, then re-read the token.
+    Refreshing it here as well could race with a running CLI and end the login.
+    """
+    with _CLAUDE_REFRESH_LOCK:
+        exe = find_cli_binary("claude", settings.get("claude_cli_path", ""))
+        if not exe:
+            return None
+        try:
+            subprocess.run(
+                [exe, "auth", "status"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            )
+            oauth = json.loads(cred_path.read_text(encoding="utf-8")).get("claudeAiOauth") or {}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        token = str(oauth.get("accessToken") or "").strip()
+        fresh = int(oauth.get("expiresAt") or 0) > int(time.time() * 1000) + 60_000
+        return token if token and token != failed_token and fresh else None
+
+
 def fetch_claude_quota(settings: Dict[str, Any], force: bool = False) -> Optional[Dict[str, Any]]:
     """Query live 5-hour & 7-day remaining quota from official Anthropic OAuth usage endpoint."""
     now = time.time()
@@ -165,42 +204,91 @@ def fetch_claude_quota(settings: Dict[str, Any], force: bool = False) -> Optiona
         if cached is not None and ((not force and age < 60) or (force and age < 10)):
             return cached
 
+    cred_path = Path.home() / ".claude" / ".credentials.json"
+    plan_type = "pro"
+    if cred_path.is_file():
+        try:
+            _c = json.loads(cred_path.read_text(encoding="utf-8"))
+            plan_type = str((_c.get("claudeAiOauth") or {}).get("subscriptionType") or "pro")
+        except Exception:
+            pass
+
     vpn = check_vpn_status(settings)
     if vpn["enabled"] and not vpn["safe"]:
-        return _CLAUDE_CACHE["data"]
+        return _CLAUDE_CACHE["data"] or {
+            "planType": plan_type,
+            "unavailable": True,
+            "error": "VPN 防直连安全锁已熔断，暂未查询额度",
+            "fetchedAt": int(time.time()),
+        }
 
-    cred_path = Path.home() / ".claude" / ".credentials.json"
     if not cred_path.is_file():
-        return _CLAUDE_CACHE["data"]
+        return _CLAUDE_CACHE["data"] or {
+            "planType": plan_type,
+            "unavailable": True,
+            "error": "未找到 Claude 登录凭证，请在终端运行 claude 登录",
+            "fetchedAt": int(time.time()),
+        }
 
     try:
         creds = json.loads(cred_path.read_text(encoding="utf-8"))
         oauth = creds.get("claudeAiOauth") or {}
+        plan_type = str(oauth.get("subscriptionType") or "pro")
         token = str(oauth.get("accessToken") or "").strip()
+        expires_at = int(oauth.get("expiresAt") or 0)
+        now_ms = int(time.time() * 1000)
+
+        # Proactively refresh if accessToken is missing or expiring within 3 minutes
+        if (not token) or (expires_at > 0 and expires_at <= now_ms + 180_000):
+            refreshed = _refresh_claude_oauth_token(cred_path, settings, failed_token=token)
+            if refreshed:
+                token = refreshed
+
         if not token:
-            return _CLAUDE_CACHE["data"]
+            return _CLAUDE_CACHE["data"] or {
+                "planType": plan_type,
+                "unavailable": True,
+                "error": "Claude 登录凭证已过期，请点击 ↻ 重试或在终端重新登录",
+                "fetchedAt": int(time.time()),
+            }
 
-        req = urllib.request.Request(
-            "https://api.anthropic.com/api/oauth/usage",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "anthropic-beta": "oauth-2025-04-20",
-                "User-Agent": "claude-code/2.1",
-                "Accept": "application/json",
-            },
-            method="GET",
-        )
-        proxy_url = (settings.get("proxy_url") or "").strip()
-        if proxy_url:
-            opener = urllib.request.build_opener(
-                urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        def _query_usage(tok: str) -> Dict[str, Any]:
+            req = urllib.request.Request(
+                "https://api.anthropic.com/api/oauth/usage",
+                headers={
+                    "Authorization": f"Bearer {tok}",
+                    "anthropic-beta": "oauth-2025-04-20",
+                    "User-Agent": "claude-code/2.1",
+                    "Accept": "application/json",
+                },
+                method="GET",
             )
-            resp_ctx = opener.open(req, timeout=8)
-        else:
-            resp_ctx = urllib.request.urlopen(req, timeout=8)
+            with _urlopen(req, settings, timeout=8) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
 
-        with resp_ctx as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        try:
+            data = _query_usage(token)
+        except urllib.error.HTTPError as http_err:
+            if http_err.code == 401:
+                refreshed = _refresh_claude_oauth_token(cred_path, settings, failed_token=token)
+                if refreshed:
+                    data = _query_usage(refreshed)
+                else:
+                    return _CLAUDE_CACHE["data"] or {
+                        "planType": plan_type,
+                        "unavailable": True,
+                        "error": "Claude OAuth 令牌刷新失败，请点击 ↻ 重试或重新登录",
+                        "fetchedAt": int(time.time()),
+                    }
+            elif http_err.code == 429:
+                return _CLAUDE_CACHE["data"] or {
+                    "planType": plan_type,
+                    "unavailable": True,
+                    "error": "Anthropic 额度接口限流 (429)，请稍后点击 ↻ 重试",
+                    "fetchedAt": int(time.time()),
+                }
+            else:
+                raise
 
         primary = _fmt_claude_win(data.get("five_hour"), 300)
         secondary = _fmt_claude_win(data.get("seven_day"), 10080)
@@ -208,7 +296,7 @@ def fetch_claude_quota(settings: Dict[str, Any], force: bool = False) -> Optiona
             return _CLAUDE_CACHE["data"]
 
         parsed = {
-            "planType": str(oauth.get("subscriptionType") or "pro"),
+            "planType": plan_type,
             "primary": primary,
             "secondary": secondary,
             "fetchedAt": int(time.time()),
@@ -218,7 +306,12 @@ def fetch_claude_quota(settings: Dict[str, Any], force: bool = False) -> Optiona
             _CLAUDE_CACHE["fetchedAt"] = time.time()
         return parsed
     except Exception:
-        return _CLAUDE_CACHE["data"]
+        return _CLAUDE_CACHE["data"] or {
+            "planType": plan_type,
+            "unavailable": True,
+            "error": "Claude 额度暂时查询失败，请点击重试",
+            "fetchedAt": int(time.time()),
+        }
 
 
 def fetch_all_quotas(settings: Dict[str, Any], force: bool = False) -> Dict[str, Any]:

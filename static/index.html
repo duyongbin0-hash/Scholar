@@ -1,87 +1,67 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="{{theme}}" data-build="{{build}}">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Scholar" />
   <title>Scholar</title>
-  <link rel="icon" type="image/x-icon" href="/static/scholar_dual.ico" />
+  <link rel="manifest" crossorigin="use-credentials" href="static/manifest.webmanifest" />
+  <link rel="icon" type="image/x-icon" href="static/scholar_dual.ico" />
 
   <!-- Local vendored KaTeX, Marked, Highlight.js (zero CDN latency / works offline) -->
-  <link rel="stylesheet" href="/static/vendor/katex/katex.min.css" />
-  <script defer src="/static/vendor/katex/katex.min.js"></script>
-  <script defer src="/static/vendor/katex/auto-render.min.js"></script>
+  <link rel="stylesheet" href="static/vendor/katex/katex.min.css" />
+  <script defer src="static/vendor/katex/katex.min.js"></script>
+  <script defer src="static/vendor/katex/auto-render.min.js"></script>
 
-  <script src="/static/vendor/marked.min.js"></script>
+  <script src="static/vendor/marked.min.js"></script>
 
-  <link rel="stylesheet" href="/static/vendor/hljs-dark.min.css" id="hljs-theme" />
-  <script src="/static/vendor/highlight.min.js"></script>
+  <link rel="stylesheet" href="static/vendor/hljs-{{theme}}.min.css" id="hljs-theme" />
+  <script src="static/vendor/highlight.min.js"></script>
 
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="static/styles.css?v={{build}}" />
 </head>
 <body>
   <div class="app-shell">
     <!-- Left Sidebar: Academic Knowledge Base & Conversations -->
     <aside class="sidebar" id="sidebar">
-      <div class="brand">
-        <div class="brand-logo">Σ</div>
-        <div>
-          <div class="brand-title">Scholar</div>
-          <div class="brand-sub">Claude × Codex</div>
-        </div>
+      <div class="sidebar-top">
+        <label class="search-box">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" /><path d="M15.5 15.5 20 20" /></svg>
+          <input type="text" id="search-input" placeholder="全文检索对话、公式、标签..." aria-label="全文检索" />
+        </label>
+        <button class="icon-btn" id="btn-close-sidebar" title="收起侧边栏" aria-label="收起侧边栏"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5" /><path d="M9.5 4.5v15" /></svg></button>
       </div>
-
-      <button class="btn-primary full-width" id="btn-new-chat">+ 新建研究对话</button>
-      <button class="btn-ghost full-width" id="btn-open-import">📥 导入 ChatGPT / Claude 历史</button>
-
-      <div class="sidebar-filters">
-        <input type="text" id="search-input" placeholder="🔍 全文检索对话、公式、标签..." />
-        <select id="folder-filter" title="按研究分组筛选">
-          <option value="ALL">全部研究分组</option>
-        </select>
+      <div class="sidebar-actions">
+        <button class="side-btn new-chat" id="btn-new-chat"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13" /></svg>新建研究对话</button>
+        <button class="side-btn" id="btn-new-project" title="新建研究项目，将对话放入固定序列"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.2h7.4a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /></svg>新建项目</button>
+        <button class="side-btn" id="btn-open-import" title="导入 ChatGPT / Claude 历史对话"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5v10M8 10.8l4 4 4-4M4.5 17v.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V17" /></svg>导入历史</button>
       </div>
 
       <div class="conv-list" id="conv-list"></div>
 
-      <!-- Live Claude & Codex Subscription Quota Widget -->
-      <div class="quota-box" id="quota-box">
-        <div class="quota-header">
-          <span>📊 会员剩余额度</span>
-          <button class="btn-small" id="btn-refresh-quota" title="立即刷新实时额度">↻</button>
-        </div>
-        <div class="quota-rows" id="quota-rows">
-          <div class="muted">正在查询额度...</div>
-        </div>
-      </div>
+      <button type="button" class="side-btn trash-link hidden" id="btn-trash"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9.5 7V5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7M6.5 7l.7 11a1.6 1.6 0 0 0 1.6 1.5h6.4a1.6 1.6 0 0 0 1.6-1.5L17.5 7M10.3 10.8v5M13.7 10.8v5" /></svg>回收站<span class="section-count" id="trash-count"></span></button>
 
-      <div class="cli-status-box" id="cli-status-box">
-        <div class="cli-status-row" id="vpn-status-row" style="cursor:pointer;" title="点击刷新 VPN 安全锁状态">
-          <span class="dot" id="dot-vpn"></span>
-          <span class="cli-name">VPN 锁</span>
-          <span class="cli-ver" id="ver-vpn">检测中...</span>
-        </div>
-        <div class="cli-status-row">
-          <span class="dot" id="dot-claude"></span>
-          <span class="cli-name">Claude</span>
-          <span class="cli-ver" id="ver-claude">检测中...</span>
-          <button class="btn-small btn-login-highlight hidden" id="btn-login-claude" title="点击登录你的 Claude 会员">登录</button>
-        </div>
-        <div class="cli-status-row">
-          <span class="dot" id="dot-codex"></span>
-          <span class="cli-name">Codex</span>
-          <span class="cli-ver" id="ver-codex">检测中...</span>
-          <button class="btn-small btn-login-highlight hidden" id="btn-login-codex" title="点击登录你的 ChatGPT 会员">登录</button>
-        </div>
-      </div>
+      <!-- Only shown when something needs attention; details are in the settings -->
+      <button type="button" class="status-alert hidden" id="status-alert"></button>
+
+      <!-- Remaining membership quota: one line each, click for reset times -->
+      <button type="button" class="quota-box" id="quota-box" aria-expanded="false" title="会员剩余额度，点击查看重置时间并刷新">
+        <span class="muted">正在查询额度...</span>
+      </button>
     </aside>
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
 
     <!-- Main Center Workspace -->
     <main class="workspace">
       <!-- Top Bar with Title, Context Limit Progress Bar, Actions -->
       <header class="topbar">
         <div class="topbar-left">
-          <button class="icon-btn" id="btn-toggle-sidebar" title="折叠/展开左侧边栏">☰</button>
+          <button class="icon-btn" id="btn-toggle-sidebar" title="展开侧边栏" aria-label="展开侧边栏"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5" /><path d="M9.5 4.5v15" /></svg></button>
           <div class="conv-meta-box">
-            <input type="text" id="conv-title-input" class="conv-title-input" value="新学术研究对话" />
+            <div class="conv-title-row">
+              <input type="text" id="conv-title-input" class="conv-title-input" value="新学术研究对话" />
+            </div>
             <div class="conv-sub-meta hidden">
               <input type="text" id="conv-folder-input" class="meta-chip-input" placeholder="分组" />
               <input type="text" id="conv-tags-input" class="meta-chip-input wide" placeholder="标签" />
@@ -89,36 +69,18 @@
           </div>
         </div>
 
-        <!-- Context Limit Progress Bar -->
-        <div class="context-meter" id="context-meter" title="点击查看上下文占用明细">
-          <div class="context-meter-header">
-            <span class="context-label" id="ctx-label">上下文占用</span>
-            <span class="context-nums" id="ctx-nums">0 / 200K (0%)</span>
-          </div>
-          <div class="progress-track">
-            <div class="progress-fill healthy" id="ctx-bar" style="width: 0%"></div>
-          </div>
-          <div class="context-advice" id="ctx-advice">上下文充裕</div>
-        </div>
-
-        <div class="topbar-actions">
-          <button class="btn-ghost" id="btn-handoff" title="上下文快满时，一键提炼研究交接摘要并开启新对话">✨ 提炼续写</button>
-          <div class="dropdown">
-            <button class="btn-ghost" id="btn-export-menu" title="导出学术笔记">⬇ 导出</button>
-            <div class="dropdown-menu hidden" id="export-menu">
-              <button data-fmt="md">导出 Markdown (.md)</button>
-              <button data-fmt="tex">导出 LaTeX (.tex)</button>
-            </div>
-          </div>
-          <button class="icon-btn" id="btn-theme" title="切换深色/浅色主题">🌓</button>
-          <button class="icon-btn" id="btn-settings" title="工作站设置">⚙</button>
-          <button class="icon-btn" id="btn-toggle-right" title="折叠/展开 Skills 与附件面板">🧩</button>
-        </div>
+        <!-- Context use: click for the breakdown -->
+        <button type="button" class="context-meter" id="context-meter" aria-label="上下文占用">
+          <span class="progress-track"><span class="progress-fill healthy" id="ctx-bar" style="width: 0%"></span></span>
+          <span id="ctx-nums">0%</span>
+        </button>
+        <button class="icon-btn" id="btn-settings" title="设置" aria-label="设置">⚙</button>
       </header>
 
       <!-- Context Breakdown Popover -->
       <div class="context-popover hidden" id="context-popover">
-        <div class="popover-title">📊 上下文窗口消耗明细</div>
+        <div class="popover-title">上下文占用</div>
+        <div class="muted" id="ctx-label"></div>
         <div class="breakdown-row"><span>系统提示词</span><span id="bd-system">0</span></div>
         <div class="breakdown-row"><span>长期学术记忆</span><span id="bd-memories">0</span></div>
         <div class="breakdown-row"><span>已激活 Skills</span><span id="bd-skills">0</span></div>
@@ -127,30 +89,17 @@
         <div class="breakdown-divider"></div>
         <div class="breakdown-row strong"><span>预计总消耗</span><span id="bd-total">0</span></div>
         <div class="popover-hint" id="bd-advice"></div>
+        <button type="button" class="btn-primary full-width hidden" id="ctx-handoff">提炼续写</button>
       </div>
 
       <!-- Messages Viewport -->
       <section class="messages-viewport" id="messages-viewport">
         <div class="empty-state" id="empty-state">
           <div class="empty-icon">Σ</div>
-          <h2>欢迎使用 Scholar</h2>
-          <p>本机 Claude Code 与 OpenAI Codex 共享同一学术上下文，随时切换或同题并排对比。</p>
-          <div class="quick-tips">
-            <div class="tip-card">
-              <strong>📄 全格式学术文件</strong>
-              <span>支持拖拽上传 PDF 论文、Word、LaTeX、代码、CSV/Excel、Notebook，或直接 <code>Ctrl+V</code> 粘贴公式截图</span>
-            </div>
-            <div class="tip-card">
-              <strong>⚖️ 双核交叉验证</strong>
-              <span>在下方自由切换 Claude / Codex，或开启「双模型并排对比」，同时审视两个模型的推导与批判</span>
-            </div>
-            <div class="tip-card">
-              <strong>🧩 学术 Skill 插件</strong>
-              <span>右侧面板一键挂载「数理推导审查」「论文精读」「LaTeX 润色」等技能，实时计入顶部上下文进度条</span>
-            </div>
-          </div>
+          <h2>Scholar</h2>
         </div>
         <div class="messages-container" id="messages-container"></div>
+        <div class="conv-files hidden" id="conv-files"></div>
       </section>
 
       <!-- Drag & Drop Overlay -->
@@ -160,68 +109,51 @@
 
       <!-- Composer -->
       <footer class="composer-wrap">
-        <div class="composer-toolbar">
-          <div class="mode-switcher" id="mode-switcher">
-            <button class="mode-btn active" data-mode="claude">
-              <span class="badge-dot claude"></span> Claude
-            </button>
-            <button class="mode-btn" data-mode="codex">
-              <span class="badge-dot codex"></span> Codex
-            </button>
-            <button class="mode-btn" data-mode="both">
-              <span class="badge-dot claude"></span><span class="badge-dot codex"></span> 双模型并排对比
-            </button>
-          </div>
-
-          <div class="model-selectors">
-            <label class="model-select-label" style="cursor:pointer;" title="开启后允许 Claude（WebSearch/WebFetch/学术MCP）与 Codex 实时联网检索文献">
-              <input type="checkbox" id="web-search-toggle" checked style="margin:0;cursor:pointer;" />
-              <span>🌐 联网</span>
-            </label>
-            <label class="model-select-label" id="claude-model-wrap">
-              <span>Claude:</span>
-              <select id="claude-model-select" title="选择 Claude 模型">
-                <option value="default">会员默认</option>
-              </select>
-              <select id="claude-effort-select" title="选择 Claude 推理强度 (Effort)">
-                <option value="default">强度: 默认</option>
-              </select>
-            </label>
-            <label class="model-select-label" id="codex-model-wrap">
-              <span>Codex:</span>
-              <select id="codex-model-select" title="选择 Codex 模型">
-                <option value="default">会员默认</option>
-              </select>
-              <select id="codex-effort-select" title="选择 Codex 推理强度 (Effort)">
-                <option value="default">强度: 默认</option>
-              </select>
-            </label>
-          </div>
-        </div>
-
         <!-- Pending Attachments Chips -->
         <div class="pending-attachments hidden" id="pending-attachments"></div>
 
         <div class="composer-box">
           <input type="file" id="file-input" multiple class="hidden" />
-          <button class="icon-btn upload-btn" id="btn-upload" title="上传论文、代码、表格或图片（也可直接拖拽或 Ctrl+V 粘贴截图）">📎</button>
-          <textarea
-            id="chat-input"
-            rows="2"
-            placeholder="输入学术问题、数学推导或粘贴论文截图 (Ctrl+V)... Enter 发送，Shift+Enter 换行"
-          ></textarea>
-          <button class="btn-primary send-btn" id="btn-send">发送</button>
-          <button class="btn-danger stop-btn hidden" id="btn-stop">⏹ 停止</button>
+          <textarea id="chat-input" rows="2" placeholder="输入问题，可拖入文件或粘贴截图" title="Enter 发送，Shift+Enter 换行"></textarea>
+          <div class="composer-bar">
+            <button class="round-btn" id="btn-upload" title="上传论文、代码、表格或图片" aria-label="上传文件">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            </button>
+            <div class="mode-switcher" id="mode-switcher">
+              <button class="mode-btn" data-mode="codex">Codex</button>
+              <button class="mode-btn active" data-mode="claude">Claude</button>
+              <button class="mode-btn" data-mode="both" title="Codex 在左，Claude 在右">双模型</button>
+            </div>
+            <div class="model-chips">
+              <button type="button" class="model-chip codex" id="codex-chip" aria-haspopup="dialog" aria-expanded="false"></button>
+              <button type="button" class="model-chip claude" id="claude-chip" aria-haspopup="dialog" aria-expanded="false"></button>
+            </div>
+            <button class="round-btn send" id="btn-send" title="发送" aria-label="发送">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+            </button>
+            <button class="round-btn stop hidden" id="btn-stop" title="停止" aria-label="停止">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /></svg>
+            </button>
+          </div>
+          <!-- The choices themselves; the chips and their menu read and set these -->
+          <div hidden>
+            <select id="codex-model-select"></select>
+            <select id="codex-effort-select"><option value="default">默认</option></select>
+            <select id="claude-model-select"></select>
+            <select id="claude-effort-select"><option value="default">默认</option></select>
+          </div>
         </div>
+        <div class="model-menu hidden" id="model-menu" role="dialog" aria-label="选择模型和强度"></div>
       </footer>
     </main>
 
     <!-- Right Panel: Skills, Memories & Conversation Attachments (collapsed by default for clean focus) -->
     <aside class="right-panel collapsed" id="right-panel">
       <div class="panel-tabs">
-        <button class="panel-tab active" data-tab="skills">🧩 Skills</button>
-        <button class="panel-tab" data-tab="memories">🧠 记忆 (<span id="mem-count">0</span>)</button>
-        <button class="panel-tab" data-tab="attachments">📎 文件 (<span id="att-count">0</span>)</button>
+        <button class="panel-tab active" data-tab="skills">Skills</button>
+        <button class="panel-tab" data-tab="memories">记忆 (<span id="mem-count">0</span>)</button>
+        <button class="panel-tab" data-tab="attachments">文件 (<span id="att-count">0</span>)</button>
+        <button class="icon-btn" id="btn-close-right" aria-label="关闭面板">✕</button>
       </div>
 
       <div class="panel-body" id="tab-skills">
@@ -279,46 +211,200 @@
 
   <!-- Settings Modal -->
   <div class="modal-backdrop hidden" id="settings-modal">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="modal-header">
-        <h3>⚙ 工作站设置</h3>
-        <button class="icon-btn" id="btn-close-settings">✕</button>
+        <h3 id="settings-title">设置</h3>
+        <button class="icon-btn" id="btn-close-settings" aria-label="关闭">✕</button>
       </div>
-      <div class="modal-body">
-        <label>默认学术系统提示词（System Prompt）</label>
-        <textarea id="set-system-prompt" rows="4"></textarea>
+      <div class="storage-tabs" id="settings-tabs" role="tablist">
+        <button role="tab" data-panel="tools" aria-selected="true">常用</button>
+        <button role="tab" data-panel="design" aria-selected="false">页面设计</button>
+        <button role="tab" data-panel="password" aria-selected="false">访问密码</button>
+        <button role="tab" data-panel="answers" aria-selected="false">问答</button>
+        <button role="tab" data-panel="status" aria-selected="false">存储与登录</button>
+        <button role="tab" data-panel="apps" aria-selected="false">软件</button>
+      </div>
 
+      <div class="modal-body" id="panel-tools">
+        <div class="tool-row">
+          <div><strong>提炼续写</strong><div class="muted">把当前对话浓缩成摘要，开一个新对话接着研究</div></div>
+          <button type="button" class="btn-ghost" id="btn-handoff">开始</button>
+        </div>
+        <div class="tool-row">
+          <div><strong>导出当前对话</strong></div>
+          <div class="tool-buttons" id="export-buttons">
+            <button type="button" class="btn-ghost" data-fmt="md">Markdown</button>
+            <button type="button" class="btn-ghost" data-fmt="tex">LaTeX</button>
+          </div>
+        </div>
+        <div class="tool-row">
+          <div><strong>外观</strong></div>
+          <div class="tool-buttons" id="theme-buttons">
+            <button type="button" class="btn-ghost" data-theme-name="light">浅色</button>
+            <button type="button" class="btn-ghost" data-theme-name="dark">深色</button>
+          </div>
+        </div>
+        <div class="tool-row">
+          <div><strong>双模型回答排列</strong><div class="muted">每台设备单独记住</div></div>
+          <div class="tool-buttons" id="layout-buttons">
+            <button type="button" class="btn-ghost" data-layout-name="auto" title="手机上下排列，平板和电脑左右双排">自动</button>
+            <button type="button" class="btn-ghost" data-layout-name="side">左右双排</button>
+            <button type="button" class="btn-ghost" data-layout-name="stack">上下排列</button>
+          </div>
+        </div>
+        <div class="tool-row">
+          <div><strong>技能、记忆和附件</strong></div>
+          <button type="button" class="btn-ghost" id="btn-open-right">打开面板</button>
+        </div>
+      </div>
+
+      <form class="modal-body hidden" id="panel-design">
+        <div class="muted">改动会立即在当前页面预览，保存后对所有设备生效，手机和电脑软件不用更新。</div>
+        <div><label for="ds-name">名称</label><input type="text" id="ds-name" name="name" maxlength="30" /></div>
+        <div class="design-colors">
+          <label>主题色 <input type="color" name="accent" /></label>
+          <label>Codex <input type="color" name="codex_color" /></label>
+          <label>Claude <input type="color" name="claude_color" /></label>
+          <label>标志 <input type="text" name="logo" maxlength="3" class="logo-input" /></label>
+          <button type="button" class="btn-small" id="btn-reset-colors">恢复默认颜色</button>
+        </div>
         <div class="form-grid-2">
           <div>
-            <label>Claude 上下文窗口上限 (tokens)</label>
+            <label for="ds-font">回答字体</label>
+            <select id="ds-font" name="font"><option value="system">黑体（默认）</option><option value="serif">宋体</option><option value="kai">楷体</option></select>
+          </div>
+          <div>
+            <label for="ds-width">内容宽度</label>
+            <select id="ds-width" name="width"><option value="standard">标准</option><option value="wide">较宽</option><option value="full">占满屏幕</option></select>
+          </div>
+        </div>
+        <label for="ds-size">回答字号 <output id="ds-size-out"></output></label>
+        <input type="range" id="ds-size" name="font_size" min="12" max="24" step="0.5" />
+        <div class="design-toggles">
+          <label><input type="checkbox" name="show_quota" /> 显示会员剩余额度</label>
+          <label><input type="checkbox" name="show_context" /> 显示上下文进度条</label>
+        </div>
+        <details>
+          <summary>自定义 CSS（高级）</summary>
+          <textarea name="custom_css" rows="5" maxlength="20000" spellcheck="false" aria-label="自定义 CSS" placeholder=".sidebar { width: 320px; }"></textarea>
+          <div class="muted">如果写错导致页面无法操作，在浏览器打开 <code>/scholar/?plain=1</code>，会跳过自定义 CSS，再回到这里修改。</div>
+        </details>
+      </form>
+
+      <form class="modal-body hidden" id="panel-password">
+        <div class="muted">修改后，其他设备需要用新密码重新登录，当前设备保持登录。</div>
+        <input type="text" autocomplete="username" value="scholar" hidden />
+        <label for="pw-current">当前密码</label>
+        <input type="password" id="pw-current" autocomplete="current-password" required />
+        <label for="pw-new">新密码（至少 12 位）</label>
+        <input type="password" id="pw-new" autocomplete="new-password" minlength="12" required />
+        <label for="pw-again">再输入一次新密码</label>
+        <input type="password" id="pw-again" autocomplete="new-password" required />
+        <label class="check-label"><input type="checkbox" id="pw-show" /> 显示密码</label>
+        <p class="form-error" id="pw-error" role="alert"></p>
+      </form>
+
+      <form class="modal-body hidden" id="panel-answers">
+        <label for="set-system-prompt">默认学术系统提示词（System Prompt）</label>
+        <textarea id="set-system-prompt" rows="6"></textarea>
+        <div class="form-grid-2">
+          <div>
+            <label for="set-claude-limit">Claude 上下文窗口上限 (tokens)</label>
             <input type="number" id="set-claude-limit" value="200000" step="10000" />
           </div>
           <div>
-            <label>Codex 上下文窗口上限 (tokens)</label>
+            <label for="set-codex-limit">Codex 上下文窗口上限 (tokens)</label>
             <input type="number" id="set-codex-limit" value="272000" step="10000" />
           </div>
         </div>
+      </form>
 
-        <label>Claude CLI 自定义路径（留空则自动探测）</label>
-        <input type="text" id="set-claude-path" placeholder="自动探测本机 claude.exe" />
+      <div class="modal-body hidden" id="panel-status">
+        <button type="button" class="storage-box" id="storage-box" title="查看和清理 Scholar 与整台服务器的文件">
+          <span class="storage-line"><span>已上传 <strong id="storage-uploads">…</strong></span><span class="muted">明细 ›</span></span>
+          <span class="quota-bar"><span class="quota-bar-fill ok" id="storage-bar" style="width:0%"></span></span>
+          <span class="muted" id="storage-free">正在统计...</span>
+        </button>
 
-        <label>Codex CLI 自定义路径（留空则自动探测）</label>
-        <input type="text" id="set-codex-path" placeholder="自动探测本机 codex.exe" />
+        <div class="tool-row retention-row">
+          <div><strong>自动清理旧文件</strong><div class="muted" id="retention-note">正在统计...</div></div>
+          <div class="tool-buttons">
+            <label class="days-box"><input type="number" id="retention-days" min="0" max="3650" step="1" inputmode="numeric" aria-label="清理多少天没用过的文件" /> 天</label>
+            <button type="button" class="btn-ghost" id="btn-clean-old">现在清理</button>
+          </div>
+        </div>
 
-        <div class="breakdown-divider" style="margin:8px 0;"></div>
-        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--text);">
-          <input type="checkbox" id="set-vpn-lock" style="width:auto;" checked />
-          <span>🛡️ 开启 VPN 防直连安全锁（检测到未走 VPN 隧道时强制禁止发包）</span>
-        </label>
-        <label>指定允许的 VPN 网卡名（留空自动识别 tun0/sing-tun 等虚拟隧道）</label>
-        <input type="text" id="set-vpn-ifaces" placeholder="例如：tun0（留空则自动识别所有 VPN 隧道）" />
-        <label>强制代理地址（可选；使用 TUN 全局 VPN 时留空即可）</label>
-        <input type="text" id="set-proxy-url" placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:10808" />
+        <div class="cli-status-box" id="cli-status-box">
+          <div class="cli-status-row">
+            <span class="dot" id="dot-codex"></span>
+            <span class="cli-name">Codex</span>
+            <span class="cli-ver" id="ver-codex">检测中...</span>
+            <button class="btn-small btn-login-highlight hidden" id="btn-login-codex" title="点击登录你的 ChatGPT 会员">登录</button>
+          </div>
+          <div class="cli-status-row">
+            <span class="dot" id="dot-claude"></span>
+            <span class="cli-name">Claude</span>
+            <span class="cli-ver" id="ver-claude">检测中...</span>
+            <button class="btn-small btn-login-highlight hidden" id="btn-login-claude" title="点击登录你的 Claude 会员">登录</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-body hidden" id="panel-apps">
+        <div class="muted">手机版和电脑版都直接打开这个云端页面，内容自动共享。</div>
+        <div class="app-download">
+          <img src="static/download-qr.svg" alt="下载页面的二维码" width="128" height="128" />
+          <div>
+            <strong>手机扫码下载</strong>
+            <div class="muted">或在任意设备的浏览器打开下载页面，选择安卓版或 Windows 版。</div>
+            <a class="btn-primary" href="download/" target="_blank" rel="noopener">打开下载页面</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn-ghost" id="btn-logout">退出登录</button>
+        <button class="btn-ghost" id="btn-reset-design">全部恢复默认</button>
+        <div class="spacer"></div>
+        <button class="btn-ghost" id="btn-cancel-settings">取消</button>
+        <button class="btn-primary" id="btn-save-settings">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Storage Modal -->
+  <div class="modal-backdrop hidden" id="storage-modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="storage-title">
+      <div class="modal-header">
+        <h3 id="storage-title">存储占用</h3>
+        <button class="icon-btn" id="btn-close-storage" aria-label="关闭">✕</button>
+      </div>
+      <div class="storage-tabs" id="storage-tabs" role="tablist">
+        <button role="tab" id="storage-tab-scholar" data-view="scholar" aria-selected="true">Scholar 的文件</button>
+        <button role="tab" id="storage-tab-server" data-view="server" aria-selected="false">整台服务器</button>
+      </div>
+      <div class="modal-body" id="storage-body"></div>
+      <div class="modal-footer">
+        <div class="spacer"></div>
+        <button class="btn-ghost" id="btn-refresh-storage">重新统计</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Trash Modal -->
+  <div class="modal-backdrop hidden" id="trash-modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="trash-title">
+      <div class="modal-header">
+        <h3 id="trash-title">回收站</h3>
+        <button class="icon-btn" id="btn-close-trash" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="muted">对话放满 3 天后，会连同上传和生成的文件一起彻底删除。</div>
+        <div class="storage-files" id="trash-list"></div>
       </div>
       <div class="modal-footer">
         <div class="spacer"></div>
-        <button class="btn-ghost" id="btn-cancel-settings">取消</button>
-        <button class="btn-primary" id="btn-save-settings">保存设置</button>
+        <button class="btn-danger" id="btn-empty-trash">清空回收站</button>
       </div>
     </div>
   </div>
@@ -327,7 +413,7 @@
   <div class="modal-backdrop hidden" id="import-modal">
     <div class="modal">
       <div class="modal-header">
-        <h3>📥 导入 ChatGPT / Claude 历史对话</h3>
+        <h3>导入 ChatGPT / Claude 历史对话</h3>
         <button class="icon-btn" id="btn-close-import">✕</button>
       </div>
       <div class="modal-body">
@@ -379,6 +465,43 @@
     </div>
   </div>
 
+  <!-- Project Create / Edit Modal -->
+  <div class="modal-backdrop hidden" id="project-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="project-modal-title">新建研究项目</h3>
+        <button class="icon-btn" id="btn-close-project-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="project-edit-id" />
+        <input type="hidden" id="project-assign-conv-id" />
+        <label>项目名称</label>
+        <input type="text" id="project-edit-name" placeholder="例如：反射壁论文主线 / 博士后申请 / 量子力学专题" />
+        <label>项目简介（选填）</label>
+        <textarea id="project-edit-desc" rows="3" placeholder="简述该项目的核心研究目标或对话编排思路..."></textarea>
+        <label>项目标识色</label>
+        <div class="color-swatch-row" id="project-color-swatches">
+          <button type="button" class="color-swatch active" data-color="#5b8cff" style="background:#5b8cff" title="学术蓝"></button>
+          <button type="button" class="color-swatch" data-color="#10b981" style="background:#10b981" title="翡翠绿"></button>
+          <button type="button" class="color-swatch" data-color="#d97757" style="background:#d97757" title="陶土橙"></button>
+          <button type="button" class="color-swatch" data-color="#a855f7" style="background:#a855f7" title="紫罗兰"></button>
+          <button type="button" class="color-swatch" data-color="#f59e0b" style="background:#f59e0b" title="琥珀金"></button>
+          <button type="button" class="color-swatch" data-color="#ec4899" style="background:#ec4899" title="玫瑰粉"></button>
+          <button type="button" class="color-swatch" data-color="#06b6d4" style="background:#06b6d4" title="青碧色"></button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-danger hidden" id="btn-delete-project">删除项目</button>
+        <div class="spacer"></div>
+        <button class="btn-ghost" id="btn-cancel-project">取消</button>
+        <button class="btn-primary" id="btn-save-project">保存项目</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Assign Conversation to Project Floating Menu -->
+  <div class="project-assign-menu hidden" id="project-assign-menu"></div>
+
   <!-- Image Lightbox -->
   <div class="modal-backdrop hidden" id="lightbox-modal">
     <div class="lightbox-wrap">
@@ -388,6 +511,11 @@
 
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/static/app.js"></script>
+  <div class="update-bar hidden" id="update-bar" role="status">
+    <span>Scholar 有新版本</span>
+    <button class="btn-primary" id="btn-update">立即更新</button>
+    <button class="update-later" id="btn-update-later" aria-label="稍后">✕</button>
+  </div>
+  <script src="static/app.js?v={{build}}"></script>
 </body>
 </html>

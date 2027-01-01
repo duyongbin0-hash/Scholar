@@ -1,31 +1,56 @@
 import json
+import os
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = Path(os.environ.get("SCHOLAR_DATA_DIR") or BASE_DIR / "data").resolve()
 UPLOADS_DIR = DATA_DIR / "uploads"
 GENERATED_DIR = DATA_DIR / "generated"
+WORKSPACES_DIR = DATA_DIR / "workspaces"
 DB_PATH = DATA_DIR / "scholar_dual.db"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 GENERATED_DIR.mkdir(parents=True, exist_ok=True)
+WORKSPACES_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def to_stored_path(path: Path) -> str:
+    """Attachments are saved relative to DATA_DIR so the data folder can move between machines."""
+    return Path(path).resolve().relative_to(DATA_DIR).as_posix()
+
+
+def resolve_stored_path(stored: str) -> str:
+    """Turn a stored path into a real one, including absolute Windows paths from the desktop version."""
+    norm = (stored or "").replace("\\", "/")
+    tail = norm.rsplit("/uploads/", 1)[-1] if "/uploads/" in norm else norm.removeprefix("uploads/")
+    full = (UPLOADS_DIR / tail).resolve()
+    if not full.is_relative_to(UPLOADS_DIR):
+        return str(UPLOADS_DIR / "invalid-path")
+    return str(full)
 
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def get_conn() -> sqlite3.Connection:
+@contextmanager
+def get_conn() -> Iterator[sqlite3.Connection]:
+    """Commit on success, roll back on error, and always close the connection."""
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA foreign_keys=ON;")
-    return conn
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
@@ -93,16 +118,36 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                color TEXT NOT NULL DEFAULT '#5b8cff',
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                collapsed INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
             CREATE INDEX IF NOT EXISTS idx_attachments_conv ON attachments(conversation_id, created_at);
             """
         )
-        # Safe schema migration for existing DBs: add claude_effort / codex_effort
+        # Safe schema migration for existing DBs
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(conversations)").fetchall()}
         if "claude_effort" not in cols:
             conn.execute("ALTER TABLE conversations ADD COLUMN claude_effort TEXT NOT NULL DEFAULT 'default'")
         if "codex_effort" not in cols:
             conn.execute("ALTER TABLE conversations ADD COLUMN codex_effort TEXT NOT NULL DEFAULT 'default'")
+        if "project_id" not in cols:
+            conn.execute("ALTER TABLE conversations ADD COLUMN project_id TEXT NOT NULL DEFAULT ''")
+        if "project_order" not in cols:
+            conn.execute("ALTER TABLE conversations ADD COLUMN project_order INTEGER NOT NULL DEFAULT 0")
+        if "deleted_at" not in cols:  # set while a conversation is in the trash
+            conn.execute("ALTER TABLE conversations ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id, project_order, updated_at)"
+        )
 
         mcols = {r["name"] for r in conn.execute("PRAGMA table_info(messages)").fetchall()}
         if "usage_json" not in mcols:
@@ -150,18 +195,35 @@ def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _row_to_conv(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "title": row["title"],
         "folder": row["folder"],
+        "project_id": row["project_id"] if "project_id" in keys else "",
+        "project_order": int(row["project_order"]) if "project_order" in keys and row["project_order"] is not None else 0,
         "tags": json.loads(row["tags_json"] or "[]"),
         "system_prompt": row["system_prompt"],
         "active_skills": json.loads(row["active_skills_json"] or "[]"),
         "preferred_mode": row["preferred_mode"],
         "claude_model": row["claude_model"],
         "codex_model": row["codex_model"],
-        "claude_effort": row["claude_effort"] if "claude_effort" in row.keys() else "default",
-        "codex_effort": row["codex_effort"] if "codex_effort" in row.keys() else "default",
+        "claude_effort": row["claude_effort"] if "claude_effort" in keys else "default",
+        "codex_effort": row["codex_effort"] if "codex_effort" in keys else "default",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_project(row: sqlite3.Row, conv_count: int = 0) -> Dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "description": row["description"],
+        "color": row["color"] or "#5b8cff",
+        "sort_order": int(row["sort_order"] or 0),
+        "collapsed": bool(row["collapsed"]),
+        "conversation_count": int(conv_count),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -193,7 +255,7 @@ def _row_to_att(row: sqlite3.Row) -> Dict[str, Any]:
         "id": row["id"],
         "conversation_id": row["conversation_id"],
         "filename": row["filename"],
-        "stored_path": row["stored_path"],
+        "stored_path": resolve_stored_path(row["stored_path"]),
         "mime_type": row["mime_type"],
         "file_kind": row["file_kind"],
         "size_bytes": row["size_bytes"],
@@ -203,6 +265,16 @@ def _row_to_att(row: sqlite3.Row) -> Dict[str, Any]:
     }
 
 
+def _next_project_conv_order(conn: sqlite3.Connection, project_id: str) -> int:
+    if not project_id:
+        return 0
+    row = conn.execute(
+        "SELECT COALESCE(MAX(project_order), -1) + 1 AS nxt FROM conversations WHERE project_id = ?",
+        (project_id,),
+    ).fetchone()
+    return int(row["nxt"]) if row else 0
+
+
 def create_conversation(
     title: str = "新学术研究对话",
     folder: str = "默认研究",
@@ -210,21 +282,30 @@ def create_conversation(
     system_prompt: str = "",
     active_skills: Optional[List[str]] = None,
     preferred_mode: str = "claude",
+    project_id: str = "",
 ) -> Dict[str, Any]:
     conv_id = str(uuid.uuid4())
     ts = now_iso()
+    pid = (project_id or "").strip()
     with get_conn() as conn:
+        if pid:
+            exists = conn.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone()
+            if not exists:
+                pid = ""
+        proj_order = _next_project_conv_order(conn, pid)
         conn.execute(
             """
             INSERT INTO conversations(
-                id, title, folder, tags_json, system_prompt, active_skills_json,
+                id, title, folder, project_id, project_order, tags_json, system_prompt, active_skills_json,
                 preferred_mode, claude_model, codex_model, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'default', 'default', ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'default', 'default', ?, ?)
             """,
             (
                 conv_id,
                 title,
                 folder,
+                pid,
+                proj_order,
                 json.dumps(tags or [], ensure_ascii=False),
                 system_prompt,
                 json.dumps(active_skills or [], ensure_ascii=False),
@@ -237,17 +318,66 @@ def create_conversation(
     return _row_to_conv(row)
 
 
-def list_conversations(query: str = "", folder: str = "") -> List[Dict[str, Any]]:
-    sql = "SELECT DISTINCT c.* FROM conversations c LEFT JOIN messages m ON c.id = m.conversation_id WHERE 1=1"
+CHOICE_KEYS = ("preferred_mode", "claude_model", "codex_model", "claude_effort", "codex_effort")
+
+
+def remember_choice(updates: Dict[str, Any]) -> None:
+    """Keep the last mode, models and efforts the user picked; new conversations start with them."""
+    picked = {k: updates[k] for k in CHOICE_KEYS if updates.get(k)}
+    for key in ("claude_model", "codex_model"):
+        if picked.get(key) == "default":  # not a model
+            del picked[key]
+    if picked:
+        update_settings({"last_choice": {**(get_settings().get("last_choice") or {}), **picked}})
+
+
+# A new conversation that nobody put anything into. It is not listed, and removed later.
+_BLANK = """(c.title = '新学术研究对话' AND c.tags_json = '[]' AND c.system_prompt = ''
+    AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.conversation_id = c.id)
+    AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.conversation_id = c.id))"""
+
+
+def list_blank() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        return [dict(r) for r in conn.execute(f"SELECT c.id, c.updated_at FROM conversations c WHERE {_BLANK}")]
+
+
+def fresh_conversation(folder: str = "默认研究", project_id: str = "") -> Dict[str, Any]:
+    """A blank conversation: the unused one if there is one, so that opening the app does not pile up empty rows.
+    It starts with the mode and models that were picked last."""
+    pid = (project_id or "").strip()
+    used = "EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id)"
+    with get_conn() as conn:
+        blank = conn.execute(
+            f"""SELECT c.id FROM conversations c WHERE {_BLANK} AND c.folder = ? AND c.project_id = ?
+                AND c.active_skills_json = '[]' AND c.deleted_at = ''
+                ORDER BY c.updated_at DESC LIMIT 1""",
+            (folder, pid),
+        ).fetchone()
+        last = conn.execute(f"SELECT * FROM conversations c WHERE {used} ORDER BY c.updated_at DESC, c.rowid DESC LIMIT 1").fetchone()
+    conv_id = blank["id"] if blank else create_conversation(folder=folder, project_id=pid)["id"]
+    choice = {k: last[k] for k in CHOICE_KEYS} if last else {}
+    return update_conversation(conv_id, {**choice, **(get_settings().get("last_choice") or {})})
+
+
+def list_conversations(query: str = "", folder: str = "", project_id: str = "ALL") -> List[Dict[str, Any]]:
+    sql = "SELECT DISTINCT c.* FROM conversations c LEFT JOIN messages m ON c.id = m.conversation_id WHERE c.deleted_at = ''"
+    sql += f" AND NOT {_BLANK}"
     params: List[Any] = []
     if folder and folder != "ALL":
         sql += " AND c.folder = ?"
         params.append(folder)
+    if project_id and project_id != "ALL":
+        if project_id == "NONE":
+            sql += " AND (c.project_id IS NULL OR c.project_id = '')"
+        else:
+            sql += " AND c.project_id = ?"
+            params.append(project_id)
     if query.strip():
         like = f"%{query.strip()}%"
         sql += " AND (c.title LIKE ? OR c.tags_json LIKE ? OR m.content LIKE ?)"
         params.extend([like, like, like])
-    sql += " ORDER BY c.updated_at DESC"
+    sql += " ORDER BY CASE WHEN c.project_id != '' THEN c.project_order ELSE 0 END ASC, c.updated_at DESC, c.rowid DESC"
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [_row_to_conv(r) for r in rows]
@@ -265,8 +395,9 @@ def list_folders() -> List[str]:
 
 
 def get_conversation(conv_id: str) -> Optional[Dict[str, Any]]:
+    """None also for a conversation in the trash."""
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM conversations WHERE id = ?", (conv_id,)).fetchone()
+        row = conn.execute("SELECT * FROM conversations WHERE id = ? AND deleted_at = ''", (conv_id,)).fetchone()
     return _row_to_conv(row) if row else None
 
 
@@ -274,6 +405,8 @@ def update_conversation(conv_id: str, updates: Dict[str, Any]) -> Optional[Dict[
     allowed = {
         "title": "title",
         "folder": "folder",
+        "project_id": "project_id",
+        "project_order": "project_order",
         "tags": "tags_json",
         "system_prompt": "system_prompt",
         "active_skills": "active_skills_json",
@@ -285,26 +418,61 @@ def update_conversation(conv_id: str, updates: Dict[str, Any]) -> Optional[Dict[
     }
     sets = []
     params: List[Any] = []
-    for key, col in allowed.items():
-        if key in updates:
-            val = updates[key]
-            if col.endswith("_json"):
-                val = json.dumps(val, ensure_ascii=False)
-            sets.append(f"{col} = ?")
-            params.append(val)
-    if not sets:
-        return get_conversation(conv_id)
-    sets.append("updated_at = ?")
-    params.append(now_iso())
-    params.append(conv_id)
     with get_conn() as conn:
+        existing = conn.execute("SELECT * FROM conversations WHERE id = ? AND deleted_at = ''", (conv_id,)).fetchone()
+        if not existing:
+            return None
+        upd = dict(updates)
+        if "project_id" in upd:
+            new_pid = (upd["project_id"] or "").strip()
+            if new_pid:
+                p_ok = conn.execute("SELECT 1 FROM projects WHERE id = ?", (new_pid,)).fetchone()
+                if not p_ok:
+                    new_pid = ""
+            upd["project_id"] = new_pid
+            old_pid = existing["project_id"] or ""
+            if new_pid != old_pid and "project_order" not in upd:
+                upd["project_order"] = _next_project_conv_order(conn, new_pid) if new_pid else 0
+
+        for key, col in allowed.items():
+            if key in upd:
+                val = upd[key]
+                if col.endswith("_json"):
+                    val = json.dumps(val, ensure_ascii=False)
+                sets.append(f"{col} = ?")
+                params.append(val)
+        if not sets:
+            return _row_to_conv(existing)
+        sets.append("updated_at = ?")
+        params.append(now_iso())
+        params.append(conv_id)
         conn.execute(f"UPDATE conversations SET {', '.join(sets)} WHERE id = ?", params)
         row = conn.execute("SELECT * FROM conversations WHERE id = ?", (conv_id,)).fetchone()
     return _row_to_conv(row) if row else None
 
 
+def set_trashed(conv_id: str, trashed: bool) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            f"UPDATE conversations SET deleted_at = ? WHERE id = ? AND deleted_at {'=' if trashed else '!='} ''",
+            (now_iso() if trashed else "", conv_id),
+        )
+    return cur.rowcount > 0
+
+
+def list_trashed() -> List[Dict[str, Any]]:
+    """Newest first."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT c.id, c.title, c.deleted_at, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS messages
+               FROM conversations c WHERE c.deleted_at != '' ORDER BY c.deleted_at DESC, c.rowid DESC"""
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def delete_conversation(conv_id: str) -> bool:
     with get_conn() as conn:
+        conn.execute("PRAGMA secure_delete = ON")  # overwrite the text inside the database file
         cur = conn.execute("DELETE FROM conversations WHERE id = ?", (conv_id,))
     return cur.rowcount > 0
 
@@ -435,6 +603,14 @@ def list_attachments(conversation_id: str) -> List[Dict[str, Any]]:
     return [_row_to_att(r) for r in rows]
 
 
+def list_all_attachments() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, conversation_id, filename, stored_path, file_kind, created_at FROM attachments"
+        ).fetchall()
+    return [{**dict(r), "stored_path": resolve_stored_path(r["stored_path"])} for r in rows]
+
+
 def get_attachments_by_ids(att_ids: List[str]) -> List[Dict[str, Any]]:
     if not att_ids:
         return []
@@ -531,4 +707,112 @@ def delete_memory(mem_id: str) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM memories WHERE id = ?", (mem_id,))
     return cur.rowcount > 0
+
+
+# ---------- Projects (Fixed Ordered Conversation Sequences) ----------
+def list_projects() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT p.*, COUNT(c.id) AS conv_count
+            FROM projects p
+            LEFT JOIN conversations c ON c.project_id = p.id AND c.deleted_at = ''
+            GROUP BY p.id
+            ORDER BY p.sort_order ASC, p.created_at ASC
+            """
+        ).fetchall()
+    return [_row_to_project(r, r["conv_count"]) for r in rows]
+
+
+def get_project(project_id: str) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT p.*, COUNT(c.id) AS conv_count
+            FROM projects p
+            LEFT JOIN conversations c ON c.project_id = p.id AND c.deleted_at = ''
+            WHERE p.id = ?
+            GROUP BY p.id
+            """,
+            (project_id,),
+        ).fetchone()
+    return _row_to_project(row, row["conv_count"]) if row else None
+
+
+def create_project(
+    name: str,
+    description: str = "",
+    color: str = "#5b8cff",
+) -> Dict[str, Any]:
+    pid = str(uuid.uuid4())
+    ts = now_iso()
+    with get_conn() as conn:
+        nxt = conn.execute("SELECT COALESCE(MAX(sort_order), -1) + 1 AS nxt FROM projects").fetchone()
+        sort_order = int(nxt["nxt"]) if nxt else 0
+        conn.execute(
+            """
+            INSERT INTO projects(id, name, description, color, sort_order, collapsed, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+            """,
+            (pid, name.strip(), description.strip(), color.strip() or "#5b8cff", sort_order, ts, ts),
+        )
+    return get_project(pid)  # type: ignore
+
+
+def update_project(project_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    sets = []
+    params: List[Any] = []
+    if "name" in updates and updates["name"] is not None:
+        sets.append("name = ?")
+        params.append(str(updates["name"]).strip())
+    if "description" in updates and updates["description"] is not None:
+        sets.append("description = ?")
+        params.append(str(updates["description"]).strip())
+    if "color" in updates and updates["color"] is not None:
+        sets.append("color = ?")
+        params.append(str(updates["color"]).strip() or "#5b8cff")
+    if "collapsed" in updates and updates["collapsed"] is not None:
+        sets.append("collapsed = ?")
+        params.append(1 if updates["collapsed"] else 0)
+    if "sort_order" in updates and updates["sort_order"] is not None:
+        sets.append("sort_order = ?")
+        params.append(int(updates["sort_order"]))
+    if not sets:
+        return get_project(project_id)
+    sets.append("updated_at = ?")
+    params.append(now_iso())
+    params.append(project_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id = ?", params)
+    return get_project(project_id)
+
+
+def delete_project(project_id: str) -> bool:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE conversations SET project_id = '', project_order = 0 WHERE project_id = ?",
+            (project_id,),
+        )
+        cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+    return cur.rowcount > 0
+
+
+def reorder_projects(project_ids: List[str]) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        for idx, pid in enumerate(project_ids):
+            conn.execute("UPDATE projects SET sort_order = ? WHERE id = ?", (idx, pid))
+    return list_projects()
+
+
+def reorder_project_conversations(project_id: str, conversation_ids: List[str]) -> bool:
+    with get_conn() as conn:
+        exists = conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not exists:
+            return False
+        for idx, cid in enumerate(conversation_ids):
+            conn.execute(
+                "UPDATE conversations SET project_id = ?, project_order = ? WHERE id = ?",
+                (project_id, idx, cid),
+            )
+    return True
 

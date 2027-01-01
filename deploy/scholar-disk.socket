@@ -1,0 +1,13 @@
+[Unit]
+Description=Scholar storage helper (only the scholar service may connect)
+
+[Socket]
+ListenStream=/run/scholar-disk.sock
+SocketUser=root
+SocketGroup=scholar
+SocketMode=0660
+Accept=yes
+MaxConnections=3
+
+[Install]
+WantedBy=sockets.target

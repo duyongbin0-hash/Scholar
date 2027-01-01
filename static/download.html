@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex" />
+  <title>下载 Scholar</title>
+  <link rel="icon" type="image/png" href="icon.png" />
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 32px 16px 48px; background: #f6f5f0; color: #1f2430; font: 15px/1.65 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+    main { max-width: 760px; margin: 0 auto; }
+    header { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; }
+    header img { width: 56px; height: 56px; }
+    h1 { margin: 0; font-size: 24px; line-height: 1.3; }
+    h2 { margin: 0 0 4px; font-size: 18px; }
+    p { margin: 0; }
+    .muted { color: #5c6474; font-size: 13.5px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    section { padding: 20px; background: #fff; border: 1px solid #e1dfd6; border-radius: 12px; }
+    a.button { display: block; margin: 14px 0; padding: 12px; border-radius: 8px; background: #2f5fe0; color: #fff; font-weight: 600; text-align: center; text-decoration: none; }
+    a.button:hover { background: #254fc0; }
+    a:focus-visible { outline: 3px solid #93b0ff; outline-offset: 2px; }
+    ol { margin: 0; padding-left: 20px; }
+    li + li { margin-top: 4px; }
+    footer { margin-top: 20px; }
+    footer a { color: #2f5fe0; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icon.png" alt="" />
+      <div>
+        <h1>下载 Scholar</h1>
+        <p class="muted">所有设备连接同一个云端，对话和文件自动共享。</p>
+      </div>
+    </header>
+    <div class="grid">
+      <section>
+        <h2>安卓手机和平板</h2>
+        <p class="muted">三星等安卓 10 及以上 · {{Scholar.apk}}</p>
+        <a class="button" href="Scholar.apk">下载安卓版</a>
+        <ol>
+          <li>下载完成后点开 Scholar.apk。</li>
+          <li>手机提示不允许安装时，点「设置」，允许当前浏览器安装应用，再返回。</li>
+          <li>三星手机如果提示被自动拦截（Auto Blocker）阻止，到 设置 → 安全和隐私 里暂时关闭它，装好后再打开。</li>
+        </ol>
+      </section>
+      <section>
+        <h2>Windows 电脑</h2>
+        <p class="muted">Windows 10 / 11 · {{Scholar-Setup.exe}}</p>
+        <a class="button" href="Scholar-Setup.exe">下载 Windows 版</a>
+        <ol>
+          <li>运行 Scholar-Setup.exe，点「安装」。</li>
+          <li>如果出现「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。这个软件没有购买商业签名证书，所以会有此提示。</li>
+        </ol>
+      </section>
+    </div>
+    <footer class="muted">iPhone、Mac 或其他设备：直接在浏览器打开 <a href="../">Scholar 网页版</a>，功能相同。</footer>
+  </main>
+</body>
+</html>

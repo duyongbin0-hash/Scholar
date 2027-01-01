@@ -1,0 +1,23 @@
+[Unit]
+Description=Scholar storage helper
+CollectMode=inactive-or-failed
+
+[Service]
+# Root, because it has to read every folder's size. It accepts no paths and
+# deletes only what its own rules list, after checking the access password.
+ExecStart=/opt/scholar/venv/bin/python -B /opt/scholar/disk/scholar_disk.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+Environment=LANG=C.UTF-8
+TimeoutStartSec=170
+RuntimeMaxSec=170
+IOSchedulingClass=idle
+MemoryMax=300M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/scholar /home/admin /tmp /var/cache/apt /var/lib/apt /var/lib/dpkg /run
+PrivateNetwork=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SYS_PTRACE

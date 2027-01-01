@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="App" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/start</item>
+        <item name="android:colorAccent">#3b6ef5</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+    <style name="App.Dark">
+        <item name="android:windowBackground">@color/start_dark</item>
+    </style>
+    <color name="start">#ffffff</color>
+    <color name="start_dark">#161b24</color>
+</resources>

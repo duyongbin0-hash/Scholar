@@ -1,0 +1,12 @@
+#!/bin/sh
+# Sign Scholar's own CLI account in. Usage: sudo scholar-login claude|codex
+cd /var/lib/scholar || exit 1
+run() {
+    exec sudo -u scholar env -i HOME=/var/lib/scholar TERM="${TERM:-xterm}" LANG=C.UTF-8 \
+        PATH=/opt/scholar/bin:/usr/bin:/bin DISABLE_AUTOUPDATER=1 "$@"
+}
+case "$1" in
+    claude) run claude auth login ;;
+    codex) run codex login --device-auth ;;
+    *) echo "用法: sudo scholar-login claude|codex" >&2; exit 2 ;;
+esac

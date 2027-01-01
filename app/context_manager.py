@@ -118,8 +118,15 @@ def build_cross_model_prompt(
 
     # 1. System prompt
     sys_prompt = (conversation.get("system_prompt") or settings.get("default_system_prompt", "")).strip()
+    ws_note = (
+        f"\n\n【持久化共享工作区】当前工作目录（`{(db.WORKSPACES_DIR / conversation['id']).as_posix()}`）为本对话的持久化共享目录，"
+        "Claude 与 Codex 在本对话各轮次中编写的脚本、数据与计算结果均会持久保留在此目录（不会清空），可直接复用、复跑或核对已有文件。"
+        "用户通过网页使用本系统，可以在对话下方的「生成的文件」里下载该目录中的文件；需要交付文件时，把文件保存到该目录并写明文件名。"
+    )
     if sys_prompt:
-        sections.append(f"<system_instructions>\n{sys_prompt}\n</system_instructions>")
+        sections.append(f"<system_instructions>\n{sys_prompt}{ws_note}\n</system_instructions>")
+    else:
+        sections.append(f"<system_instructions>{ws_note}\n</system_instructions>")
 
     # 1.5 Long-term cross-model academic memories
     memories = db.list_memories(enabled_only=True)

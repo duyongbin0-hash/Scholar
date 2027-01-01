@@ -1,0 +1,64 @@
+[Unit]
+Description=Scholar cloud workstation (example.com/scholar)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=scholar
+Group=scholar
+WorkingDirectory=/opt/scholar/site
+Environment=HOME=/var/lib/scholar
+Environment=PATH=/opt/scholar/bin:/opt/scholar/venv/bin:/usr/bin:/bin
+Environment=LANG=C.UTF-8
+Environment=TZ=Asia/Shanghai
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=MPLBACKEND=Agg
+Environment=DISABLE_AUTOUPDATER=1
+Environment=SCHOLAR_DATA_DIR=/var/lib/scholar/data
+Environment=SCHOLAR_SKILLS_DIR=/var/lib/scholar/skills
+Environment=SCHOLAR_AUTH_FILE=/etc/scholar/auth.json
+Environment=SCHOLAR_BASE_PATH=/scholar/
+RuntimeDirectory=scholar
+RuntimeDirectoryMode=0755
+ExecStart=/opt/scholar/venv/bin/uvicorn app.main:app --uds /run/scholar/app.sock --no-access-log --timeout-graceful-shutdown 15
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+# Keep one heavy answer from starving the other sites. If a CLI runs out of
+# memory only that process is killed, and the web page stays up.
+MemoryHigh=1100M
+MemoryMax=1400M
+MemorySwapMax=1G
+TasksMax=512
+CPUWeight=50
+OOMPolicy=continue
+
+# The models may run commands, so they only see Scholar's own files.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/scholar
+ProtectHome=yes
+InaccessiblePaths=-/var/www -/etc/nginx -/etc/letsencrypt -/etc/credstore -/etc/credstore.encrypted -/var/log -/var/lib/mysql -/var/lib/private
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+# No access to other services on this server, the private network or cloud metadata.
+# The allowed address is systemd-resolved. Add your server's own DNS resolver if it is a private address.
+IPAddressDeny=localhost link-local 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+IPAddressAllow=127.0.0.53/32
+
+[Install]
+WantedBy=multi-user.target

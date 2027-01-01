@@ -278,7 +278,7 @@ def import_export_bundle(
                 db.add_attachment(
                     conversation_id=conv["id"],
                     filename=fname,
-                    stored_path=str(dest),
+                    stored_path=db.to_stored_path(dest),
                     mime_type="text/plain",
                     file_kind="text",
                     size_bytes=len(txt.encode("utf-8")),

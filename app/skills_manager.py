@@ -1,3 +1,4 @@
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -5,7 +6,7 @@ from typing import Any, Dict, List, Optional
 from .file_parser import estimate_tokens
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-LOCAL_SKILLS_DIR = BASE_DIR / "skills"
+LOCAL_SKILLS_DIR = Path(os.environ.get("SCHOLAR_SKILLS_DIR") or BASE_DIR / "skills")
 LOCAL_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -164,7 +165,7 @@ def get_skills_by_ids(skill_ids: List[str]) -> List[Dict[str, Any]]:
 def save_local_skill(name: str, description: str, content: str, skill_id: Optional[str] = None) -> Dict[str, Any]:
     ensure_default_skills()
     if skill_id and skill_id.startswith("local:"):
-        slug = skill_id.split(":", 1)[1]
+        slug = Path(skill_id.split(":", 1)[1]).name
     else:
         slug = _slugify(name)
     path = LOCAL_SKILLS_DIR / f"{slug}.md"
@@ -187,7 +188,7 @@ def save_local_skill(name: str, description: str, content: str, skill_id: Option
 def delete_local_skill(skill_id: str) -> bool:
     if not skill_id.startswith("local:"):
         return False
-    slug = skill_id.split(":", 1)[1]
+    slug = Path(skill_id.split(":", 1)[1]).name
     path = LOCAL_SKILLS_DIR / f"{slug}.md"
     if path.exists():
         path.unlink()
